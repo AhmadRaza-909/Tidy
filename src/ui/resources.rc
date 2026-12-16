@@ -1,0 +1,46 @@
+// Tidy resources: manifest, icon, version info and every user-visible string.
+#include <windows.h>
+#include "resource.h"
+#include "version.h"
+
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "tidy.manifest"
+
+IDI_TIDY ICON "icons\\tidy.ico"
+
+STRINGTABLE
+BEGIN
+    IDS_APP_NAME  "Tidy"
+    IDS_TRAY_TIP  "Tidy"
+    IDS_MENU_EXIT "E&xit"
+END
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION    TIDY_VERSION_MAJOR, TIDY_VERSION_MINOR, TIDY_VERSION_PATCH, 0
+ PRODUCTVERSION TIDY_VERSION_MAJOR, TIDY_VERSION_MINOR, TIDY_VERSION_PATCH, 0
+ FILEFLAGSMASK  VS_FFI_FILEFLAGSMASK
+ FILEFLAGS      0
+ FILEOS         VOS_NT_WINDOWS32
+ FILETYPE       VFT_APP
+ FILESUBTYPE    VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "Tidy"
+            VALUE "FileDescription",  "Tidy - real-time file organizer"
+            VALUE "FileVersion",      TIDY_VERSION_STRING
+            VALUE "InternalName",     "tidy"
+            VALUE "LegalCopyright",   "Copyright (c) 2026 Ahmad Raza. MIT License."
+            VALUE "OriginalFilename", "tidy.exe"
+            VALUE "ProductName",      "Tidy"
+            VALUE "ProductVersion",   TIDY_VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

@@ -80,6 +80,22 @@ set_target_properties(tidy_core PROPERTIES
     STATIC_LIBRARY_OPTIONS "$<$<CONFIG:Release>:/LTCG>")
 
 # ---------------------------------------------------------------------------
+# tidy.exe: tray UI on top of tidy_core.
+# ---------------------------------------------------------------------------
+add_executable(tidy WIN32
+    src/main.cpp
+    src/ui/single_instance.cpp
+    src/ui/strings.cpp
+    src/ui/tray_app.cpp
+    src/ui/tray_icon.cpp
+    src/ui/resources.rc)
+target_include_directories(tidy PRIVATE src/ui)
+target_link_libraries(tidy PRIVATE tidy_options tidy_core user32 shell32 comctl32)
+# The application manifest is embedded by resources.rc, so the linker must not
+# generate a second one.
+target_link_options(tidy PRIVATE /MANIFEST:NO)
+
+# ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
 if(TIDY_BUILD_TESTS)
