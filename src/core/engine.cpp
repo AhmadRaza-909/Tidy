@@ -108,12 +108,13 @@ unsigned long Engine::Start(const Settings& settings) {
             message += L" unreadable line(s)";
             log_.Write(LogLevel::Warn, kTag, message);
         }
+        LoadStats();
         ApplyAllSettings(initial);
         std::wstring message = L"watching ";
         // Count from the worker's own state: the watcher thread's counter is
         // updated asynchronously and may not have caught up yet.
         const auto available = std::count_if(folders_.begin(), folders_.end(),
-                                              [](const FolderState& f) { return f.available; });
+                                             [](const FolderState& f) { return f.available; });
         AppendDecimal(message, static_cast<std::uint64_t>(available));
         message += L" folder(s): startup_us=";
         AppendDecimal(message, MicrosecondsSinceProcessStart());
@@ -181,6 +182,9 @@ std::vector<FolderStatus> Engine::Folders() const {
 }
 
 void Engine::SetEfficiencyMode(bool enabled) {
+    if (!options_.throttle) {
+        return; // --no-throttle (benchmarks): leave the default QoS alone
+    }
     // EcoQoS (Windows 11; accepted and ignored by older Windows 10 builds):
     // the scheduler may run Tidy on efficiency cores at low clock speed.
     PROCESS_POWER_THROTTLING_STATE state{};
@@ -262,7 +266,8 @@ void Engine::RunCommands() {
 }
 
 void Engine::ArmTimer() {
-    std::uint64_t deadline = pending_.NextDueMs();
+    // While paused, pending files keep their place but must not wake the worker.
+    std::uint64_t deadline = paused_ ? PendingSet::kNever : pending_.NextDueMs();
     for (const FolderState& folder : folders_) {
         if (!folder.available) {
             deadline = std::min(deadline, folder.retryAtMs);
@@ -520,6 +525,12 @@ void Engine::OnCandidate(std::wstring_view path, std::uint32_t folderId, std::ui
 }
 
 void Engine::ProcessDue() {
+    if (paused_ && NowMs() >= pauseUntilMs_) {
+        SetPaused(false, 0); // a timed pause ran out
+    }
+    if (paused_) {
+        return;
+    }
     due_.clear();
     pending_.TakeDue(NowMs() + 1, due_);
     for (PendingFile& file : due_) {
@@ -533,6 +544,7 @@ void Engine::ProcessDue() {
         history_->Sync(); // group commit: one flush per batch of moves
         historyDirty_ = false;
     }
+    SaveStatsIfDirty();
 }
 
 void Engine::ProcessReady(PendingFile& file) {

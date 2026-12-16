@@ -25,7 +25,9 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -74,6 +76,23 @@ struct EngineStats {
     std::uint64_t gaveUpInUse = 0;
 };
 
+// Snapshot for the tray tooltip, the popup status line and the tray icon state.
+struct EngineStatus {
+    bool paused = false;
+    std::uint64_t pausedUntil = 0; // FILETIME (UTC); 0 = until resumed
+    std::uint32_t watching = 0;    // folders being watched
+    std::uint32_t unavailable = 0; // folders that are missing / offline
+    std::uint64_t movedToday = 0;
+    std::size_t pendingApprovals = 0;
+    std::vector<std::wstring> problems; // rule problems and unavailable folders, plain text
+};
+
+// FR-D5: "You have 7 .epub files. Create a rule?"
+struct Suggestion {
+    std::wstring extension; // lower case, without dot
+    std::uint32_t count = 0;
+};
+
 struct FolderStatus {
     std::uint32_t id = 0;
     std::wstring path;
@@ -109,6 +128,12 @@ class Engine {
     // turns it off while one of its windows is open.
     void SetEfficiencyMode(bool enabled);
 
+    // FR-U2 Pause: 0 minutes = until Resume(). While paused, new files are
+    // ignored; on resume, files that arrived meanwhile are picked up by a rescan.
+    void Pause(std::uint32_t minutes);
+    void Resume();
+    EngineStatus Status() const;
+
     // History and undo (FR-H1 to FR-H3). Undo runs on the worker.
     std::vector<HistoryEntry> RecentHistory(std::size_t count) const;
     std::uint64_t MovedToday() const;
@@ -127,6 +152,10 @@ class Engine {
     void OrganizeNow(std::vector<PlannedMove> plan);
     // Dry run with the current settings and rules (any thread).
     OrganizePlan PlanExisting(const Settings& settings) const;
+
+    // FR-D5 learning suggestions (counters persisted in stats.json).
+    std::optional<Suggestion> CurrentSuggestion() const;
+    void DismissSuggestion(const std::wstring& extension); // for this session; the UI also saves it
 
     EngineStats Stats() const;
     std::shared_ptr<const RuleSet> Rules() const;   // snapshot of the compiled rules
@@ -189,6 +218,10 @@ class Engine {
     void RecordMove(const std::wstring& from, const MoveResult& result, const std::wstring& rule,
                     std::uint64_t size);
     bool IsRestored(std::uint32_t volume, std::uint64_t fileIndex) const;
+    void SetPaused(bool paused, std::uint32_t minutes);
+    void LoadStats();
+    void SaveStatsIfDirty();
+    void UpdateSuggestion();
 
     void Notify();
     std::uint64_t NowMs() const;
@@ -234,6 +267,16 @@ class Engine {
     std::unique_ptr<History> history_;       // internally synchronized
     std::set<std::pair<std::uint32_t, std::uint64_t>> restored_; // files put back by undo (worker)
     bool historyDirty_ = false; // worker: Sync() at the end of the batch
+    bool paused_ = false;       // worker; mirrored in pausedPublic_
+    std::uint64_t pauseUntilMs_ = PendingSet::kNever;
+    std::uint64_t pausedSinceFileTime_ = 0;
+    bool pausedPublic_ = false;                             // guarded by statusLock_
+    std::map<std::wstring, std::uint32_t> unmatchedCounts_; // worker; persisted in stats.json
+    std::set<std::pair<std::uint32_t, std::uint64_t>> countedFiles_; // worker: count each file once
+    std::set<std::wstring> dismissedThisSession_;                    // worker
+    bool statsDirty_ = false;                                        // worker
+    std::optional<Suggestion> suggestion_;                           // guarded by statusLock_
+    std::uint64_t pausedUntilPublic_ = 0;                            // guarded by statusLock_
 };
 
 } // namespace tidy

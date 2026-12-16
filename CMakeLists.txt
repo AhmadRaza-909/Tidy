@@ -88,12 +88,14 @@ add_library(tidy_core STATIC
     src/core/scan.cpp
     src/core/source_info.cpp
     src/core/stability.cpp
+    src/core/system.cpp
     src/core/text.cpp
     src/core/watcher.cpp)
 target_include_directories(tidy_core PUBLIC src ${CMAKE_BINARY_DIR}/generated)
 target_link_libraries(tidy_core
     PRIVATE tidy_options
-    PUBLIC shell32 ole32 uuid)  # SHGetKnownFolderPath, CoTaskMemFree, FOLDERID_* GUIDs
+    PUBLIC shell32 ole32 uuid   # SHGetKnownFolderPath, CoTaskMemFree, FOLDERID_* GUIDs, IFileOperation
+           advapi32)            # registry (start with Windows)
 set_target_properties(tidy_core PROPERTIES
     STATIC_LIBRARY_OPTIONS "$<$<CONFIG:Release>:/LTCG>")
 
@@ -102,13 +104,18 @@ set_target_properties(tidy_core PROPERTIES
 # ---------------------------------------------------------------------------
 add_executable(tidy WIN32
     src/main.cpp
+    src/ui/plan_dialog.cpp
+    src/ui/popup.cpp
+    src/ui/settings_window.cpp
     src/ui/single_instance.cpp
     src/ui/strings.cpp
     src/ui/tray_app.cpp
     src/ui/tray_icon.cpp
+    src/ui/ui_util.cpp
+    src/ui/wizard.cpp
     src/ui/resources.rc)
 target_include_directories(tidy PRIVATE src/ui)
-target_link_libraries(tidy PRIVATE tidy_options tidy_core user32 shell32 comctl32)
+target_link_libraries(tidy PRIVATE tidy_options tidy_core user32 shell32 comctl32 ole32 advapi32 dwmapi)
 # The application manifest is embedded by resources.rc, so the linker must not
 # generate a second one.
 target_link_options(tidy PRIVATE /MANIFEST:NO)
@@ -134,6 +141,7 @@ if(TIDY_BUILD_TESTS)
         tests/test_destination.cpp
         tests/test_engine.cpp
         tests/test_engine_move.cpp
+        tests/test_engine_pause.cpp
         tests/test_engine_undo.cpp
         tests/test_engine_watch.cpp
         tests/test_event_queue.cpp
@@ -149,6 +157,7 @@ if(TIDY_BUILD_TESTS)
         tests/test_rules.cpp
         tests/test_source_info.cpp
         tests/test_stability.cpp
+        tests/test_system.cpp
         tests/test_text.cpp
         tests/test_watcher.cpp)
     target_link_libraries(tidy_tests PRIVATE tidy_options tidy_core)
@@ -166,4 +175,10 @@ if(TIDY_BUILD_TESTS)
                 -File ${CMAKE_SOURCE_DIR}/tests/integration/headless_move.ps1
                 -Exe $<TARGET_FILE:tidy>)
     set_tests_properties(headless_move PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
+
+    add_test(NAME ui_smoke
+        COMMAND powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass
+                -File ${CMAKE_SOURCE_DIR}/tests/integration/ui_smoke.ps1
+                -Exe $<TARGET_FILE:tidy>)
+    set_tests_properties(ui_smoke PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
 endif()

@@ -145,7 +145,9 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int) {
     std::wstring configPath;
     tidy::ConfigLoad loaded = LoadSettings(options, dataDir, known, configPath);
 
+    tidy::ui::EngineBridge bridge; // engine -> UI notifications (posted messages)
     tidy::EngineOptions engineOptions;
+    engineOptions.observer = &bridge;
     engineOptions.dataDir = dataDir;
     engineOptions.throttle = !options.noThrottle;
     engineOptions.knownFolders = known;
@@ -160,7 +162,14 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int) {
 
     int exitCode = kExitStartupFailed;
     {
-        tidy::ui::TrayApp app(engine, options.headless);
+        tidy::ui::AppConfig config;
+        config.settings = loaded.settings;
+        config.configPath = configPath;
+        config.dataDir = dataDir;
+        config.portable = options.portable;
+        config.headless = options.headless;
+        config.warnings = loaded.warnings;
+        tidy::ui::TrayApp app(engine, bridge, std::move(config));
         if (app.Create()) {
             instance.SignalReady();
             LogStartupMetrics();

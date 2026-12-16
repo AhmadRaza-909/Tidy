@@ -17,6 +17,12 @@ class TrayIcon {
     bool Add(HWND owner, UINT callbackMessage, HICON icon, std::wstring_view tip);
     bool Readd();
     void Remove();
+    // State change: new icon and tooltip (no-op when not shown).
+    void Update(HICON icon, std::wstring_view tip);
+    // Balloon notification; silent, respects Windows "quiet time" and Focus assist.
+    void Notify(std::wstring_view title, std::wstring_view text);
+    // Screen rectangle of the icon (for anchoring the popup).
+    bool GetRect(RECT& rect) const;
 
     bool Visible() const { return added_; }
     bool UsingGuid() const { return useGuid_; }

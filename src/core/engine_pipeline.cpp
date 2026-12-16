@@ -3,8 +3,10 @@
 // Also the commands that move files on request: undo and "organize existing".
 #include "core/engine.h"
 
+#include "core/config.h"
 #include "core/destination.h"
 #include "core/path.h"
+#include "core/paths.h"
 #include "core/source_info.h"
 #include "core/stability.h"
 #include "core/text.h"
@@ -79,6 +81,7 @@ void Engine::ApplyAllSettings(const Settings& settings) {
     ruleProblems_ = compiled->Problems();
     ReleaseSRWLockExclusive(&statusLock_);
     ApplyFolders(settings_.folders);
+    UpdateSuggestion();
     PublishStatus();
 }
 
@@ -91,6 +94,9 @@ bool Engine::RefuseWatchedFolder(const std::wstring& path) {
 }
 
 bool Engine::IgnoreCandidate(std::wstring_view path) {
+    if (paused_) {
+        return true; // picked up by the rescan on resume
+    }
     // FR-W7 loop guard: a file Tidy itself just put here is not new.
     const auto it = recentlyMoved_.find(path);
     if (it == recentlyMoved_.end()) {
@@ -120,7 +126,75 @@ bool Engine::IsRestored(std::uint32_t volume, std::uint64_t fileIndex) const {
 }
 
 std::uint64_t Engine::NextPipelineDeadlineMs() const {
-    return PendingSet::kNever;
+    return paused_ ? pauseUntilMs_ : PendingSet::kNever;
+}
+
+void Engine::Pause(std::uint32_t minutes) {
+    Post([this, minutes]() { SetPaused(true, minutes); });
+}
+
+void Engine::Resume() {
+    Post([this]() { SetPaused(false, 0); });
+}
+
+void Engine::SetPaused(bool paused, std::uint32_t minutes) {
+    if (paused) {
+        if (!paused_) {
+            pausedSinceFileTime_ = NowFileTime();
+        }
+        paused_ = true;
+        pauseUntilMs_ = minutes != 0 ? NowMs() + static_cast<std::uint64_t>(minutes) * 60000
+                                     : PendingSet::kNever;
+        std::wstring message = L"paused";
+        if (minutes != 0) {
+            message += L" for ";
+            AppendDecimal(message, minutes);
+            message += L" minute(s)";
+        }
+        log_.Write(LogLevel::Info, kTag, message);
+    } else {
+        if (!paused_) {
+            return;
+        }
+        paused_ = false;
+        pauseUntilMs_ = PendingSet::kNever;
+        log_.Write(LogLevel::Info, kTag, L"resumed");
+        // Files that arrived during the pause produced no candidates.
+        for (const FolderState& folder : folders_) {
+            if (folder.available) {
+                Rescan(folder, pausedSinceFileTime_);
+            }
+        }
+    }
+    const std::uint64_t untilFileTime =
+        paused_ && minutes != 0 ? NowFileTime() + static_cast<std::uint64_t>(minutes) * 600000000ull
+                                : 0;
+    AcquireSRWLockExclusive(&statusLock_);
+    pausedPublic_ = paused_;
+    pausedUntilPublic_ = untilFileTime;
+    ReleaseSRWLockExclusive(&statusLock_);
+    Notify();
+}
+
+EngineStatus Engine::Status() const {
+    EngineStatus status;
+    AcquireSRWLockShared(&statusLock_);
+    status.paused = pausedPublic_;
+    status.pausedUntil = pausedUntilPublic_;
+    status.pendingApprovals = approvals_.size();
+    status.problems = ruleProblems_;
+    ReleaseSRWLockShared(&statusLock_);
+    for (const FolderStatus& folder : Folders()) {
+        if (folder.available) {
+            ++status.watching;
+        } else {
+            ++status.unavailable;
+            std::wstring text = L"Folder not available: " + folder.path;
+            status.problems.insert(status.problems.begin(), std::move(text));
+        }
+    }
+    status.movedToday = MovedToday();
+    return status;
 }
 
 EngineStats Engine::Stats() const {
@@ -208,10 +282,93 @@ void Engine::PublishStatus() {
     Notify();
 }
 
-void Engine::OnUnmatched(const std::wstring&, const StableFile&) {
+void Engine::OnUnmatched(const std::wstring& extension, const StableFile& info) {
     AcquireSRWLockExclusive(&statusLock_);
     ++stats_.unmatched;
     ReleaseSRWLockExclusive(&statusLock_);
+    if (extension.empty() || !countedFiles_.insert({info.volumeSerial, info.fileIndex}).second) {
+        return; // no extension, or this file was already counted
+    }
+    ++unmatchedCounts_[extension];
+    statsDirty_ = true;
+    UpdateSuggestion();
+}
+
+void Engine::UpdateSuggestion() {
+    std::optional<Suggestion> best;
+    for (const auto& [extension, count] : unmatchedCounts_) {
+        if (count < settings_.suggestionThreshold || dismissedThisSession_.count(extension) != 0 ||
+            std::find(settings_.dismissedSuggestions.begin(), settings_.dismissedSuggestions.end(),
+                      extension) != settings_.dismissedSuggestions.end() ||
+            (rules_ && rules_->CoversExtension(extension))) {
+            continue;
+        }
+        if (!best || count > best->count) {
+            best = Suggestion{extension, count};
+        }
+    }
+    AcquireSRWLockExclusive(&statusLock_);
+    const bool changed =
+        best.has_value() != suggestion_.has_value() ||
+        (best && (best->extension != suggestion_->extension || best->count != suggestion_->count));
+    suggestion_ = best;
+    ReleaseSRWLockExclusive(&statusLock_);
+    if (changed) {
+        Notify();
+    }
+}
+
+std::optional<Suggestion> Engine::CurrentSuggestion() const {
+    AcquireSRWLockShared(&statusLock_);
+    std::optional<Suggestion> copy = suggestion_;
+    ReleaseSRWLockShared(&statusLock_);
+    return copy;
+}
+
+void Engine::DismissSuggestion(const std::wstring& extension) {
+    Post([this, extension]() {
+        dismissedThisSession_.insert(extension);
+        UpdateSuggestion();
+    });
+}
+
+void Engine::LoadStats() {
+    if (options_.dataDir.empty()) {
+        return;
+    }
+    std::string bytes;
+    json::Value root;
+    if (ReadWholeFile(JoinPath(options_.dataDir, L"stats.json"), bytes, 1u << 20) !=
+            ERROR_SUCCESS ||
+        !json::Parse(bytes, root) || !root.IsObject()) {
+        return;
+    }
+    if (const json::Value* counts = root.Find(L"unmatched");
+        counts != nullptr && counts->IsObject()) {
+        for (std::size_t i = 0; i < counts->MemberCount(); ++i) {
+            const std::int64_t n = counts->ValueAt(i).AsInt(0);
+            if (n > 0 && n < 1000000) {
+                unmatchedCounts_[counts->KeyAt(i)] = static_cast<std::uint32_t>(n);
+            }
+        }
+    }
+}
+
+void Engine::SaveStatsIfDirty() {
+    if (!statsDirty_ || options_.dataDir.empty()) {
+        return;
+    }
+    statsDirty_ = false;
+    json::Value counts = json::Value::MakeObject();
+    for (const auto& [extension, count] : unmatchedCounts_) {
+        counts.Set(extension, count);
+    }
+    json::Value root = json::Value::MakeObject();
+    root.Set(L"version", 1);
+    root.Set(L"unmatched", std::move(counts));
+    std::string text;
+    json::Serialize(root, text, true);
+    WriteFileAtomically(JoinPath(options_.dataDir, L"stats.json"), text);
 }
 
 void Engine::AddApproval(PlannedMove move) {

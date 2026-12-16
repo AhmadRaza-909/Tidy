@@ -56,6 +56,46 @@ void TrayIcon::Remove() {
     added_ = false;
 }
 
+void TrayIcon::Update(HICON icon, std::wstring_view tip) {
+    icon_ = icon;
+    tip_.assign(tip);
+    if (!added_) {
+        return;
+    }
+    NOTIFYICONDATAW nid = Identity();
+    nid.uFlags |= NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+    nid.hIcon = icon_;
+    CopyTruncated(nid.szTip, tip_);
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+void TrayIcon::Notify(std::wstring_view title, std::wstring_view text) {
+    if (!added_) {
+        return;
+    }
+    NOTIFYICONDATAW nid = Identity();
+    nid.uFlags |= NIF_INFO;
+    nid.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
+    CopyTruncated(nid.szInfoTitle, title);
+    CopyTruncated(nid.szInfo, text);
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+bool TrayIcon::GetRect(RECT& rect) const {
+    if (!added_) {
+        return false;
+    }
+    NOTIFYICONIDENTIFIER id{};
+    id.cbSize = sizeof(id);
+    id.hWnd = owner_;
+    if (useGuid_) {
+        id.guidItem = kTrayIconGuid;
+    } else {
+        id.uID = kTrayIconId;
+    }
+    return SUCCEEDED(Shell_NotifyIconGetRect(&id, &rect));
+}
+
 NOTIFYICONDATAW TrayIcon::Identity() const {
     NOTIFYICONDATAW nid{};
     nid.cbSize = sizeof(nid);
