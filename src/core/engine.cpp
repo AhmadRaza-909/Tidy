@@ -188,6 +188,22 @@ void Engine::LogSessionSummary() {
     AppendDecimal(message, s.overflows);
     message += L", events dropped ";
     AppendDecimal(message, queue_.DroppedEvents());
+    // Read after the worker has been joined, so the worker-only counters are final.
+    const auto ms = [this](std::uint64_t ticks) { return ticks * 1000 / qpcFrequency_; };
+    message += L"; worker ms: drain ";
+    AppendDecimal(message, ms(stageTimes_.drain));
+    message += L", snapshot ";
+    AppendDecimal(message, ms(stageTimes_.snapshot));
+    message += L", stability ";
+    AppendDecimal(message, ms(stageTimes_.stability));
+    message += L", match ";
+    AppendDecimal(message, ms(stageTimes_.match));
+    message += L", move ";
+    AppendDecimal(message, ms(stageTimes_.move));
+    message += L", record ";
+    AppendDecimal(message, ms(stageTimes_.record));
+    message += L", flush ";
+    AppendDecimal(message, ms(stageTimes_.flush));
     log_.Write(LogLevel::Info, kTag, message);
 }
 
@@ -495,6 +511,7 @@ void Engine::PublishFolders() {
 // ---------------------------------------------------------------------------
 
 void Engine::DrainEvents() {
+    const std::uint64_t drainStart = Qpc();
     ++batch_;
     touched_.clear();
     std::vector<std::pair<std::uint32_t, std::uint32_t>> failed;
@@ -518,6 +535,8 @@ void Engine::DrainEvents() {
             break;
         }
     });
+    const std::uint64_t snapshotStart = Qpc();
+    stageTimes_.drain += snapshotStart - drainStart;
     // Size and time at the latest event: the first of the two checks FR-S3
     // asks for. One metadata query per touched path per batch, not per event.
     for (PendingFile* file : touched_) {
@@ -532,6 +551,7 @@ void Engine::DrainEvents() {
         }
     }
     touched_.clear();
+    stageTimes_.snapshot += Qpc() - snapshotStart;
     for (const auto& [id, error] : failed) {
         if (FolderState* folder = FindFolder(id); folder && folder->available) {
             MarkUnavailable(*folder, error, false); // the watcher already ended this watch
@@ -576,8 +596,10 @@ void Engine::ProcessDue() {
     }
     due_.clear();
     if (historyDirty_) {
+        const std::uint64_t flushStart = Qpc();
         history_->Sync(); // group commit: one flush per batch of moves
         historyDirty_ = false;
+        stageTimes_.flush += Qpc() - flushStart;
     }
     SaveStatsIfDirty();
 }

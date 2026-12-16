@@ -293,6 +293,19 @@ class Engine {
     std::uint64_t cleanupDueMs_ = PendingSet::kNever;                // worker
     std::optional<Suggestion> suggestion_;                           // guarded by statusLock_
     std::uint64_t pausedUntilPublic_ = 0;                            // guarded by statusLock_
+
+    // Worker-only: time per pipeline stage in QueryPerformanceCounter ticks,
+    // reported by the session summary (where does a burst spend its time?).
+    struct StageTimes {
+        std::uint64_t drain = 0;     // decoding events, debounce bookkeeping
+        std::uint64_t snapshot = 0;  // size and time at the last event
+        std::uint64_t stability = 0; // CheckReady after the quiet period
+        std::uint64_t match = 0;     // rules and destination
+        std::uint64_t move = 0;      // MoveFileSafely
+        std::uint64_t record = 0;    // history line, log line, notification
+        std::uint64_t flush = 0;     // history group commit
+    };
+    StageTimes stageTimes_;
 };
 
 } // namespace tidy

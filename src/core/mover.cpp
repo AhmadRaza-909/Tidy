@@ -168,12 +168,12 @@ MoveResult MoveFileSafely(const MoveRequest& request) {
     LARGE_INTEGER start{};
     QueryPerformanceCounter(&start);
 
-    if (const unsigned long error = CreateDirectoryTree(request.destinationDir);
-        error != ERROR_SUCCESS) {
-        result.error = error;
-        result.destinationProblem = true;
-        return result;
-    }
+    // The destination folder is created only when a move reports that it is
+    // missing (ERROR_PATH_NOT_FOUND), and target names are not checked
+    // beforehand: without MOVEFILE_REPLACE_EXISTING an existing name makes
+    // the move itself fail, which is the real guard anyway. Each pre-check
+    // would cost one more path lookup per file.
+    bool createdFolder = false;
     // Try a rename first. Across volumes MoveFileExW without
     // MOVEFILE_COPY_ALLOWED fails with ERROR_NOT_SAME_DEVICE and changes
     // nothing; only then is the file copied. This costs one failed call for
@@ -205,9 +205,6 @@ MoveResult MoveFileSafely(const MoveRequest& request) {
          ++n) {
         const std::wstring target =
             n == 0 ? first : JoinPath(request.destinationDir, ConflictName(request.name, n, style));
-        if (Exists(target)) {
-            continue; // cheap pre-check; the move below is still the real guard
-        }
         const std::wstring targetExtended = ToExtendedPath(target);
         BOOL moved = FALSE;
         CopyContext context;
@@ -234,7 +231,19 @@ MoveResult MoveFileSafely(const MoveRequest& request) {
         }
         const DWORD error = GetLastError();
         if (error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS) {
-            continue; // someone created the name since the pre-check
+            continue; // the name is taken: try the next alternative
+        }
+        if (error == ERROR_PATH_NOT_FOUND && !createdFolder) {
+            createdFolder = true;
+            if (const unsigned long folderError = CreateDirectoryTree(request.destinationDir);
+                folderError != ERROR_SUCCESS) {
+                result.error = folderError;
+                result.destinationProblem = true;
+                result.elapsedUs = ElapsedUs(start);
+                return result;
+            }
+            --n; // same name again, now that the folder exists
+            continue;
         }
         if (error == ERROR_NOT_SAME_DEVICE && sameVolume) {
             sameVolume = false; // another volume: copy + delete with the same name

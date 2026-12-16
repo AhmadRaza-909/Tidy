@@ -500,7 +500,11 @@ void Engine::ProcessFile(PendingFile& file) {
     const FileSnapshot atEvent{file.hasSnapshot, file.size, file.lastWrite};
     StableFile info;
     unsigned long error = ERROR_SUCCESS;
-    switch (CheckReady(file.path, atEvent, info, error)) {
+    const std::uint64_t checkStart = QpcNow();
+    const Readiness readiness = CheckReady(file.path, atEvent, info, error);
+    const std::uint64_t matchStart = QpcNow();
+    stageTimes_.stability += matchStart - checkStart;
+    switch (readiness) {
     case Readiness::Gone: {
         // Gone because the watched folder itself was renamed or deleted?
         const std::wstring folderPath = ToExtendedPath(folder->path);
@@ -598,8 +602,13 @@ void Engine::ProcessFile(PendingFile& file) {
     request.expectedSize = info.size;
     request.duplicates = settings_.duplicates;
     request.cancel = &cancelMoves_;
+    const std::uint64_t moveStart = QpcNow();
+    stageTimes_.match += moveStart - matchStart;
     const MoveResult result = MoveFileSafely(request);
+    const std::uint64_t recordStart = QpcNow();
+    stageTimes_.move += recordStart - moveStart;
     OnMoved(file.path, rule->name, info.size, file.lastEventQpc, result, rule);
+    stageTimes_.record += QpcNow() - recordStart;
 }
 
 void Engine::MovePlanned(const PlannedMove& planned) {

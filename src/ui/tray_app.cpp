@@ -353,6 +353,16 @@ void TrayApp::Refresh() {
 }
 
 void TrayApp::NotifyMoves() {
+    // Runs on every engine change (once per moved file during a burst), so
+    // look at the newest entry first and copy more only when it is needed.
+    const auto newestOnly = engine_.RecentHistory(1);
+    if (newestOnly.empty() || newestOnly[0].id <= lastNotifiedId_) {
+        return;
+    }
+    if (config_.settings.notifications == Notifications::Off || !tray_.Visible()) {
+        lastNotifiedId_ = newestOnly[0].id;
+        return;
+    }
     const auto recent = engine_.RecentHistory(50);
     std::uint64_t fresh = 0;
     const HistoryEntry* newest = nullptr;
