@@ -1,0 +1,155 @@
+# Operating-system concepts in Tidy
+
+Explanations for the lab report. Each section names the concept, shows where Tidy uses
+it, and points to the code. New sections are added per milestone (M1: I/O completion
+ports; M2: file locking and move semantics; M5: alternate data streams; M6: EcoQoS).
+
+## 1. Kernel objects, handles and named-object namespaces (M0)
+
+A mutex, an event, a thread or an open file is a **kernel object**: a structure in
+kernel memory managed by the object manager. A process never touches it directly. It
+holds a **handle**, an index into its own handle table, and every handle adds a
+reference to the object. `CloseHandle` drops the reference; the object is destroyed when
+the last reference goes away. That includes the implicit close when a process exits or
+crashes.
+
+Objects can have names in the object manager's namespace. Named objects created by
+desktop applications live under `\Sessions\<n>\BaseNamedObjects`, one directory per
+Windows session, which is what the `Local\` prefix selects. `Global\` would select the
+machine-wide directory.
+
+**In Tidy:** the single-instance guard (`src/ui/single_instance.cpp`) calls
+`CreateMutexW(L"Local\\Tidy.Instance.{GUID}")`. If the name already exists, the call
+opens the existing object and sets `ERROR_ALREADY_EXISTS`, so the second `tidy.exe`
+knows it is second. Tidy never waits on the mutex; only its existence matters. A lock
+file could be left behind by a crash and need cleanup logic. This mutex disappears with
+the process, because the kernel closes all of a dead process's handles.
+
+## 2. Waiting instead of polling, and why idle CPU is 0 % (M0)
+
+Mutexes, events, threads, processes, waitable timers and (from M1) I/O completion ports
+are **dispatcher objects**: they are either signaled or not. When a thread calls
+`WaitForSingleObject` or `WaitForMultipleObjects` on objects that are not signaled, the
+kernel puts it in the **waiting** state and removes it from the scheduler's ready
+queues. A waiting thread is never chosen to run, so it uses no CPU time at all. When
+another thread signals the object (`SetEvent`), the kernel moves the waiter back to
+**ready**, and it runs when the scheduler picks it.
+
+A polling loop (`while (!done) { Sleep(100); check(); }`) wakes up ten times a second
+whether there is work or not. Each wake-up costs a context switch, keeps the CPU from
+reaching deep idle states, and adds up to 100 ms of latency.
+
+**In Tidy:** each thread has exactly one blocking point. The UI thread blocks in
+`GetMessageW`, and the worker in `WaitForMultipleObjects({stop, logPending}, INFINITE)`
+(`src/core/engine.cpp`). The M0 CI measurement shows 0.0 ms of CPU time over a 60 s idle
+window (docs/BENCHMARKS.md).
+
+## 3. Events: auto-reset, manual-reset, and the lost wake-up (M0)
+
+- A **manual-reset** event stays signaled until someone calls `ResetEvent`. Every
+  waiter is released. Tidy uses it for "stop" (the worker must see it on every later
+  wait) and for the single-instance "ready" flag.
+- An **auto-reset** event releases one waiter and then clears itself. Tidy uses it for
+  "log lines are pending".
+
+The classic bug with signaling is the **lost wake-up**: the consumer checks "queue
+empty", the producer adds an item and signals, then the consumer starts waiting and
+sleeps forever. Tidy's logger (`src/core/log.cpp`) avoids it in two ways. The producer
+decides whether to signal ("queue was empty before my line") under the same lock the
+consumer holds when it takes the whole queue. And because an event remembers that it
+was signaled, a signal sent before the consumer starts waiting is not lost. The unit
+test `Logger_SignalsPendingEventOnlyWhenQueueBecomesNonEmpty` checks the exact
+behavior, and `Logger_ConcurrentWritersLoseNothing` writes 8,000 lines from four
+threads with a concurrent flusher and counts them.
+
+## 4. Slim reader/writer locks (M0)
+
+Windows offers several mutual-exclusion tools:
+
+| Tool | Kernel object? | Cost when uncontended | Cross-process |
+|---|---|---|---|
+| Mutex (`CreateMutexW`) | yes | system call | yes (named) |
+| Critical section | lazily (an event for contention) | user-mode interlocked operation | no |
+| SRW lock (`SRWLOCK`) | no | one interlocked operation | no |
+
+An SRW lock is a single pointer-sized value. Acquiring a free lock is one atomic
+compare-and-swap in user mode, with no system call. Only when there is contention does
+the thread block in the kernel, using a keyed event. SRW locks also have a shared
+(reader) mode. Tidy guards the log queue with one and never holds it during disk I/O, so
+a thread that logs never waits for the disk (lock order: docs/ARCHITECTURE.md).
+
+## 5. Thread priority and background mode (M0)
+
+The scheduler picks the highest-priority ready thread. Besides CPU priority, Windows
+schedules two other resources by priority: **I/O priority** (the order in which disk
+requests are serviced) and **memory priority** (which pages are trimmed first when
+memory is short). `SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN)`
+lowers the thread's resource scheduling priorities: its file I/O gets very low priority
+and its pages low memory priority. Foreground applications therefore get the disk first
+while Tidy moves files. A thread can only put itself in background mode, which is why
+the call is the first thing the worker does (`Engine::Run`). Benchmark 5 (M6) measures
+the effect.
+
+## 6. Window messages, broadcasts, UIPI and the foreground lock (M0)
+
+Every thread that creates a window gets a **message queue**. `PostMessageW` puts a
+message into the queue of the thread that owns the target window and returns at once.
+That works across processes, which makes it the simplest IPC mechanism on the desktop.
+`GetMessageW` blocks until a message arrives (section 2).
+
+- **Broadcasts.** Explorer announces a new taskbar by broadcasting the registered
+  message `TaskbarCreated` to all *top-level* windows. Message-only windows are not
+  top-level, so they never hear it. Tidy therefore owns a hidden top-level window
+  (DECISIONS.md D-002) and re-adds its tray icon when the message arrives.
+- **User Interface Privilege Isolation (UIPI).** A process at a lower integrity level
+  may not post most messages to a window of a higher-integrity process. If Tidy were
+  ever started elevated, Explorer (medium integrity) could not deliver `TaskbarCreated`.
+  `ChangeWindowMessageFilterEx` allows exactly the two messages Tidy needs.
+- **Foreground lock.** Windows does not let a background process bring its window to
+  the front, which stops programs from stealing focus. The process the user just
+  started may set the foreground. A second `tidy.exe` hands that right to the running
+  instance with `AllowSetForegroundWindow(pid)` before posting the "show" request.
+
+## 7. Appending to a file, share modes and the system cache (M0)
+
+`CreateFileW` takes both the **access** the caller wants and the **share mode** it
+grants to others. A later open succeeds only if both sides agree. Tidy opens its log
+with `FILE_APPEND_DATA` (append only, no overwrite of existing bytes) and shares it for
+reading and deletion, not writing. You can watch the log with a text viewer while Tidy
+runs, but a second writer is refused. M2 relies on the same mechanism in reverse:
+opening a download with share mode 0 fails with `ERROR_SHARING_VIOLATION` while the
+browser still has it open.
+
+A synchronous `WriteFile` returns once the data is in the **system file cache**. The
+cache manager's lazy writer flushes dirty pages to disk a little later. The data is safe
+if Tidy crashes, because it is already in kernel memory, but not if the power fails
+before the flush. `FlushFileBuffers` forces the flush and costs a disk round trip. The
+log does not need that (D-007). The undo history in M3 will, because losing an undo
+record is worse than a slower write.
+
+Renaming a file on the same volume (`MoveFileExW`, used for log rotation) changes only
+directory entries. It takes the same time for 1 KB or 1 GB, which is the core of the M2
+"same-volume rename vs cross-volume copy" benchmark.
+
+## 8. Process startup and memory accounting (M0)
+
+When `CreateProcess` runs, the kernel creates the process object and stamps its
+**creation time**. The loader then maps `tidy.exe` and its DLLs, runs their
+initialization, starts the C runtime and finally calls `wWinMain`. Tidy reports startup
+as *now minus creation time* (`GetProcessTimes`), so the number includes all of that.
+M0 measures about 20 ms to "tray icon up" on the CI VM.
+
+Three memory numbers matter, and they are often confused:
+
+- **Working set:** all physical pages currently mapped into the process. This includes
+  pages of system DLLs that are shared with every other process (about 6 MB of Tidy's
+  7 MB).
+- **Private working set:** only the resident pages that belong to Tidy alone. Task
+  Manager shows this as "Memory", and SPEC.md's 8 MB budget applies to it. M0 measures
+  under 1 MB.
+- **Private bytes / commit:** private memory Tidy has reserved against the page file,
+  resident or not.
+
+Statically linking the C runtime (`/MT`) puts the CRT inside `tidy.exe`. Its code pages
+are then shareable image pages, and there is no `vcruntime140.dll` to install.
+`build.ps1` checks that no CRT DLL is imported.

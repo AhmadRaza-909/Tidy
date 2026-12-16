@@ -1,0 +1,100 @@
+# Win32 calls
+
+Every operating-system call Tidy makes: where, why, and which OS concept it demonstrates.
+Constraint 5 of the project requires this for `tidy_core`; UI calls are listed too, in
+their own section. Updated with every milestone.
+
+Concept tags used below: **[sync]** synchronization objects and waiting, **[thread]**
+threads and scheduling, **[io]** file I/O and the cache manager, **[fs]** file system
+semantics, **[ns]** object namespaces, handles and sessions, **[proc]** process startup
+and accounting, **[mem]** memory, **[unicode]** text, **[shell]** shell and known
+folders, **[win]** window manager and messages.
+
+## tidy_core
+
+### Synchronization and threads (`engine.cpp`, `log.cpp`)
+
+| Call | Where | Why | Concept |
+|---|---|---|---|
+| `CreateEventW(nullptr, FALSE, FALSE, nullptr)` | `Logger::Logger` | Auto-reset "log lines pending" event. One `SetEvent` wakes exactly one waiter, then the event clears itself. | [sync] dispatcher objects, auto vs manual reset |
+| `CreateEventW(nullptr, TRUE, FALSE, nullptr)` | `Engine::Start` | Manual-reset stop event: once set, it stays signaled, so the worker sees it on every later wait. | [sync] |
+| `SetEvent` | `Logger::Write`, `Engine::Stop` | Signals the worker. The logger signals only on the empty to non-empty transition (DECISIONS D-006). | [sync] |
+| `WaitForMultipleObjects(2, {stop, pending}, FALSE, INFINITE)` | `Engine::Run` | The worker's only blocking point. The scheduler takes the thread off the ready queue until an object is signaled, so idle CPU is 0. With `bWaitAll = FALSE` the lowest signaled index is reported first, so stop wins over log traffic. | [sync] [thread] blocking vs polling |
+| `WaitForSingleObject(thread, timeout)` | `Engine::Stop` | Joins the worker: a thread object becomes signaled when the thread exits. Bounded, so shutdown cannot hang. | [sync] [thread] |
+| `AcquireSRWLockExclusive` / `ReleaseSRWLockExclusive` | `Logger` | Protects the queue and the file state. Slim reader/writer locks are pointer-sized and need no kernel object; an uncontended acquire is one interlocked instruction in user mode. | [sync] user-mode locks |
+| `AcquireSRWLockShared` / `ReleaseSRWLockShared` | `Logger::DroppedLines` | Read-only access; several readers may hold the lock at once. | [sync] reader/writer locking |
+| `_beginthreadex` (calls `CreateThread`) | `Engine::Start` | Creates the worker thread with the default stack (1 MB reserved, committed on demand). See D-008 for why not `CreateThread` directly. | [thread] thread creation, stack reservation |
+| `SetThreadDescription` | `Engine::Run` | Names the thread `tidy-worker` (visible in Process Explorer and debuggers), so the thread budget in SPEC.md section 8 can be checked. | [thread] |
+| `SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN)` | `Engine::Run` | Background mode. Microsoft documents it as lowering the thread's "resource scheduling priorities"; the visible effects are a very low I/O priority (its disk requests queue behind normal ones) and a low memory priority (its pages are trimmed first). Only a thread can put itself in background mode. The effect on foreground work is measured in benchmark 5 (M6). | [thread] scheduling, I/O and memory priority |
+| `CloseHandle` | everywhere | Releases a handle: removes the entry from the process handle table and drops a reference on the kernel object; the object is destroyed at zero references. | [ns] handles, reference counting |
+| `GetLastError` / `SetLastError` | everywhere | Each thread has its own last-error value in its Thread Environment Block. | [thread] thread-local state |
+
+### Files (`log.cpp`, `paths.cpp`)
+
+| Call | Where | Why | Concept |
+|---|---|---|---|
+| `CreateFileW(path, FILE_APPEND_DATA \| FILE_READ_ATTRIBUTES \| SYNCHRONIZE, FILE_SHARE_READ \| FILE_SHARE_DELETE, OPEN_ALWAYS)` | `Logger::OpenFileLocked` | Opens the log for append only: without `FILE_WRITE_DATA`, every write lands at end of file. The share mode lets other programs read the log and delete or rename it while it is open, but not write to it. | [io] access rights, share modes, append semantics |
+| `GetFileSizeEx` | `Logger::OpenFileLocked` | Current size, to decide when to rotate. Needs `FILE_READ_ATTRIBUTES`. | [io] |
+| `WriteFile` (synchronous) | `Logger::WriteLocked` | Copies the batch into the system file cache; the cache manager's lazy writer flushes it to disk later. Tidy deliberately does not call `FlushFileBuffers` for the log (D-007). | [io] write-back caching |
+| `MoveFileExW(log, log.1, MOVEFILE_REPLACE_EXISTING)` | `Logger::RotateLocked` | Rotation. On the same volume a rename changes only directory entries, so it costs the same for a 1 KB or a 1 GB file. Replacing is allowed only because `tidy.log.1` is Tidy's own file. | [fs] rename is a metadata operation |
+| `CreateDirectoryW` | `EnsureDirectory` | Creates the data folder (one level). `ERROR_ALREADY_EXISTS` is success only if the existing entry is a directory. | [fs] |
+| `GetFileAttributesW` | `EnsureDirectory` | Distinguishes an existing folder from a file with the same name. | [fs] file attributes |
+| `GetModuleFileNameW(nullptr, ...)` | `ExecutableDirectory` | Path of `tidy.exe` from the loader's module list, for `--portable`. Grows the buffer for long paths. | [proc] loader data |
+
+### Shell, time and text
+
+| Call | Where | Why | Concept |
+|---|---|---|---|
+| `SHGetKnownFolderPath(FOLDERID_RoamingAppData)` | `DataDirectory` | Finds `%APPDATA%` the supported way, including folder redirection; never a hard-coded `C:\Users\...` path (FR-D1). | [shell] known folders |
+| `CoTaskMemFree` | `DataDirectory` | Frees the string the shell allocated with the COM task allocator. Called even on failure, as documented. | [mem] allocator ownership across APIs |
+| `GetSystemTimePreciseAsFileTime` | `LocalNow` | UTC time in 100 ns units with sub-microsecond precision (plain `GetSystemTimeAsFileTime` ticks at the timer interrupt, about 15.6 ms). | [proc] system time sources |
+| `FileTimeToSystemTime`, `SystemTimeToTzSpecificLocalTime` | `LocalNow` | Converts to local calendar time using the current time-zone rules, including daylight saving time. | [proc] time zones |
+| `WideCharToMultiByte(CP_UTF8)` | `AppendUtf8` | Windows paths are UTF-16; the log is UTF-8. Unpaired surrogates (legal in NTFS names) become U+FFFD. | [unicode] |
+| `CompareStringOrdinal(..., TRUE)` | `EqualsIgnoreCase` | Case-insensitive comparison with the OS's ordinal upper-case table, the same rule NTFS uses for file names; independent of the user's locale. | [unicode] [fs] case-insensitive names |
+
+## tidy.exe (UI and startup)
+
+### Single instance (`single_instance.cpp`)
+
+| Call | Why | Concept |
+|---|---|---|
+| `CreateEventW(nullptr, TRUE, FALSE, L"Local\\Tidy.Ready.{...}")` | Named manual-reset "ready" event; created before the mutex so a second launch always has it. | [ns] named objects, [sync] |
+| `CreateMutexW(nullptr, FALSE, L"Local\\Tidy.Instance.{...}")` | Existence check: `ERROR_ALREADY_EXISTS` means another instance runs in this session. `Local\` maps to `\Sessions\<n>\BaseNamedObjects`. | [ns] object manager namespace, sessions |
+| `ResetEvent` | Clears a "ready" state left over from a previous instance. | [sync] |
+| `WaitForSingleObject(ready, 5000)` | Second launch waits for the first instance's window instead of polling. | [sync] |
+| `FindWindowW(class, nullptr)` | Finds the first instance's hidden top-level window. | [win] window manager |
+| `GetWindowThreadProcessId`, `AllowSetForegroundWindow(pid)` | Passes the user's foreground right to the running instance, so its popup (M4) can come to the front. | [win] foreground lock |
+| `PostMessageW(hwnd, kMsgShowRequest)` | Asynchronous cross-process message into the first instance's message queue. | [win] message queues, IPC |
+
+### Window and message loop (`tray_app.cpp`)
+
+| Call | Why | Concept |
+|---|---|---|
+| `RegisterWindowMessageW(L"TaskbarCreated")` | Gets the system-wide message number Explorer broadcasts when the taskbar is created. | [win] registered messages |
+| `RegisterClassExW`, `CreateWindowExW(WS_EX_TOOLWINDOW, ..., WS_POPUP)` | Hidden top-level window (not message-only, see D-002). | [win] |
+| `ChangeWindowMessageFilterEx(MSGFLT_ALLOW)` | Lets `TaskbarCreated` and the relaunch message through User Interface Privilege Isolation if Tidy ever runs elevated. | [win] UIPI, integrity levels |
+| `GetMessageW`, `TranslateMessage`, `DispatchMessageW` | The UI thread's blocking message loop: zero CPU while no message arrives. | [win] [thread] |
+| `SetWindowLongPtrW` / `GetWindowLongPtrW(GWLP_USERDATA)` | Associates the C++ object with its window. | [win] |
+| `DefWindowProcW`, `DestroyWindow`, `PostQuitMessage` | Default handling and orderly shutdown. | [win] |
+| `CreatePopupMenu`, `AppendMenuW`, `TrackPopupMenuEx`, `DestroyMenu`, `GetSystemMetrics(SM_MENUDROPALIGNMENT)` | Tray context menu, aligned for right-to-left settings. | [win] |
+| `SetForegroundWindow` + `PostMessageW(WM_NULL)` | Documented requirement for tray menus so they close when the user clicks elsewhere. | [win] foreground activation |
+| `WM_QUERYENDSESSION` / `WM_ENDSESSION` handling | Never blocks shutdown; flushes the log before the session ends. | [proc] session shutdown |
+
+### Tray icon (`tray_icon.cpp`)
+
+| Call | Why | Concept |
+|---|---|---|
+| `Shell_NotifyIconW(NIM_DELETE / NIM_ADD / NIM_SETVERSION)` with `NIF_GUID`, `NOTIFYICON_VERSION_4` | Adds the icon with a stable identity; version 4 gives keyboard-accessible callbacks with anchor coordinates. | [shell] notification area |
+| `FindWindowW(L"Shell_TrayWnd")` | Tells "no taskbar yet" apart from "GUID refused" (D-003). | [win] |
+| `LoadIconMetric(LIM_SMALL)` (comctl32) | DPI-correct small icon from the embedded `.ico`. | [win] DPI scaling |
+| `LoadIconW(nullptr, IDI_APPLICATION)`, `DestroyIcon` | Fallback icon; only icons Tidy loaded itself are destroyed. | [win] GDI/USER object lifetime |
+| `LoadStringW(hinst, id, &ptr, 0)` | Points directly at the string in the mapped image; no copy, no buffer. | [mem] memory-mapped images, resources |
+
+### Process startup and accounting (`main.cpp`)
+
+| Call | Why | Concept |
+|---|---|---|
+| `GetCommandLineW`, `CommandLineToArgvW`, `LocalFree` | The command line stored in the process parameters block, split with the standard quoting rules. | [proc] process parameters |
+| `GetProcessTimes(GetCurrentProcess())` | Creation time stamped by the kernel when the process object was created; startup time = now minus that (D-015). | [proc] process accounting |
+| `GetProcessMemoryInfo` (`K32GetProcessMemoryInfo`) | Working set (resident pages, including shared DLL pages) and private usage (commit charge) at startup. | [mem] working set vs commit |
+| `__ImageBase` (linker symbol) | The module's load address is its `HINSTANCE`; no `GetModuleHandle` call. | [proc] PE images |
