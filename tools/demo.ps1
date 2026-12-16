@@ -145,9 +145,20 @@ try {
     Write-Host ('   private working set (Task Manager "Memory"): {0:N0} KB' -f ($perf.WorkingSetPrivate / 1KB))
     Write-Host ('   threads: {0}; handles: {1}; CPU time so far: {2:N0} ms' -f $process.Threads.Count, $process.HandleCount, $process.TotalProcessorTime.TotalMilliseconds)
     $c1 = Get-TidyCycles -Process $process
+    $t1 = Get-TidyThreadCycles -Process $process
     Start-Sleep -Seconds 10
     $c2 = Get-TidyCycles -Process $process
-    Write-Host ('   CPU cycles used in the last 10 s: {0:N0}' -f ($c2 - $c1))
+    $t2 = Get-TidyThreadCycles -Process $process
+    Write-Host ('   CPU cycles used in the next 10 s, whole process: {0:N0}' -f ($c2 - $c1))
+    foreach ($id in $t2.Keys) {
+        $t = $t2[$id]
+        if (-not $t1.ContainsKey($id)) { continue }
+        $owner = 'Windows thread pool'
+        if ($t.Start -like 'tidy.exe*') { $owner = 'Tidy' }
+        $label = $t.Name
+        if (-not $label) { $label = "thread $id" }
+        Write-Host ('     {0,-14} {1,-22} {2,12:N0} cycles  ({3})' -f $label, $t.Start, ($t.Cycles - $t1[$id].Cycles), $owner)
+    }
 
     Step 'Done' 'Press Enter to exit Tidy and delete the demo folder.'
 } finally {

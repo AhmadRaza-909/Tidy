@@ -8,7 +8,9 @@
 //   tidy_watch <folder> [--recursive] [--quiet MS] [--buffer BYTES]
 //              [--count N] [--seconds S] [--quiet-output]
 //
-// Latency columns:
+// Latency columns (the statistics count each file once, at its first
+// notification; with --quiet 0 a new file is reported for its creation and
+// again for its first write):
 //   detect  = time the watcher saw the last event - file creation time
 //   ready   = time the quiet period ended - file creation time
 
@@ -26,6 +28,7 @@
 #include <cstdlib>
 #include <cwchar>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -110,7 +113,9 @@ int wmain(int argc, wchar_t** argv) {
 
     std::vector<double> detect;
     std::vector<double> ready;
-    std::atomic<std::uint64_t> count{0};
+    std::atomic<std::uint64_t> count{0};         // distinct files
+    std::atomic<std::uint64_t> notifications{0}; // ready notifications
+    std::unordered_set<std::wstring, tidy::PathKeyHash, tidy::PathKeyEqual> seen;
     SRWLOCK lock = SRWLOCK_INIT;
 
     tidy::EngineOptions options;
@@ -128,17 +133,19 @@ int wmain(int argc, wchar_t** argv) {
             readyMs = (static_cast<double>(timeBase.ToFileTime(file.readyQpc)) - created) / 10000.0;
         }
         AcquireSRWLockExclusive(&lock);
-        if (detectMs >= 0) {
+        const bool first = seen.insert(file.path).second;
+        if (first && detectMs >= 0) {
             detect.push_back(detectMs);
             ready.push_back(readyMs);
         }
         ReleaseSRWLockExclusive(&lock);
+        ++notifications;
         if (printEach) {
             std::fwprintf(stdout, L"ready  events=%u  detect=%.1f ms  ready=%.1f ms  %ls\n",
                           file.events, detectMs, readyMs, file.path.c_str());
             std::fflush(stdout);
         }
-        if (++count == stopAfter) {
+        if (first && ++count == stopAfter) {
             SetEvent(g_done);
         }
     };
@@ -173,16 +180,18 @@ int wmain(int argc, wchar_t** argv) {
     memory.cb = sizeof(memory);
     GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory),
                          sizeof(memory));
-    std::fwprintf(stdout,
-                  L"{\"tool\":\"tidy\",\"files\":%llu,\"dropped_events\":%llu,"
-                  L"\"detect_p50_ms\":%.1f,\"detect_p95_ms\":%.1f,\"detect_p99_ms\":%.1f,"
-                  L"\"ready_p50_ms\":%.1f,\"ready_p95_ms\":%.1f,\"ready_p99_ms\":%.1f,"
-                  L"\"cpu_ms\":%.1f,\"peak_working_set_kb\":%llu,\"private_kb\":%llu}\n",
-                  static_cast<unsigned long long>(count.load()),
-                  static_cast<unsigned long long>(engine.EventsDropped()), Percentile(detect, 0.50),
-                  Percentile(detect, 0.95), Percentile(detect, 0.99), Percentile(ready, 0.50),
-                  Percentile(ready, 0.95), Percentile(ready, 0.99), cpuMs,
-                  static_cast<unsigned long long>(memory.PeakWorkingSetSize / 1024),
-                  static_cast<unsigned long long>(memory.PrivateUsage / 1024));
+    std::fwprintf(
+        stdout,
+        L"{\"tool\":\"tidy\",\"files\":%llu,\"notifications\":%llu,\"dropped_events\":%llu,"
+        L"\"detect_p50_ms\":%.1f,\"detect_p95_ms\":%.1f,\"detect_p99_ms\":%.1f,"
+        L"\"ready_p50_ms\":%.1f,\"ready_p95_ms\":%.1f,\"ready_p99_ms\":%.1f,"
+        L"\"cpu_ms\":%.1f,\"peak_working_set_kb\":%llu,\"private_kb\":%llu}\n",
+        static_cast<unsigned long long>(count.load()),
+        static_cast<unsigned long long>(notifications.load()),
+        static_cast<unsigned long long>(engine.EventsDropped()), Percentile(detect, 0.50),
+        Percentile(detect, 0.95), Percentile(detect, 0.99), Percentile(ready, 0.50),
+        Percentile(ready, 0.95), Percentile(ready, 0.99), cpuMs,
+        static_cast<unsigned long long>(memory.PeakWorkingSetSize / 1024),
+        static_cast<unsigned long long>(memory.PrivateUsage / 1024));
     return 0;
 }

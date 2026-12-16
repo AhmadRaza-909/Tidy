@@ -29,7 +29,7 @@ every push and fails if any step goes wrong.
 | 5 | 300 files appear at once; all 300 are sorted. | One completion port and one worker handle any number of files; events are coalesced per path; an overflow would trigger a rescan. | OS_CONCEPTS 9, BENCHMARKS |
 | 6 | Click the tray icon: the popup lists recent moves with Undo. Undo one. Then Settings > Activity. | `history.jsonl` with group commit; undo moves back without overwriting (`(restored)` names on conflict). | OS_CONCEPTS 13 |
 | 7 | Tray menu > Hide tray icon. Press Ctrl+Alt+T: the popup returns and offers to show the icon. | `RegisterHotKey` works without any window being visible; a relaunch finds the running instance through a named mutex and posts it a message. | OS_CONCEPTS 1, 6 |
-| 8 | The script prints Tidy's private working set, threads, handles and the CPU cycles used in 10 idle seconds (expected: 0 on Tidy's own threads). | Three threads all blocked in kernel waits; EcoQoS and background mode; working-set trim after windows close. | OS_CONCEPTS 2, 15, 16 |
+| 8 | The script prints Tidy's private working set, threads, handles, and the CPU cycles each thread uses in 10 idle seconds. `tidy-worker` and `tidy-watcher` show 0; threads that start in `ntdll.dll` are Windows thread-pool threads, not Tidy's. | Three threads all blocked in kernel waits; EcoQoS and background mode; working-set trim after windows close. | OS_CONCEPTS 2, 15, 16 |
 
 ## Optional extras
 

@@ -35,7 +35,7 @@ function Invoke-Arm([string]$Name, [string]$File, [string[]]$Arguments, [string]
     $info.WorkingDirectory = $baselines
     $process = [System.Diagnostics.Process]::Start($info)
     $stdout = $process.StandardOutput.ReadToEndAsync()
-    $null = $process.StandardError.ReadToEndAsync()
+    $stderr = $process.StandardError.ReadToEndAsync()
     Start-Sleep -Seconds 2   # let the tool start watching
     $process.Refresh()
     $cpu0 = $process.TotalProcessorTime
@@ -48,7 +48,7 @@ function Invoke-Arm([string]$Name, [string]$File, [string[]]$Arguments, [string]
     }
     $process.WaitForExit(($total + 30) * 1000) | Out-Null
     $json = ($stdout.Result -split "`r?`n" | Where-Object { $_.StartsWith('{') } | Select-Object -Last 1)
-    if (-not $json) { throw "$Name produced no result" }
+    if (-not $json) { throw "$Name produced no result (exit code $($process.ExitCode)): $($stderr.Result)" }
     $result = $json | ConvertFrom-Json
     $result | Add-Member -NotePropertyName idle_cpu_ms -NotePropertyValue ([Math]::Round($idleCpuMs, 1))
     $result | Add-Member -NotePropertyName idle_seconds -NotePropertyValue $IdleSeconds
@@ -74,10 +74,11 @@ foreach ($arm in $arms) {
     }
 }
 
-$lines = @('| Watcher | Files seen | Detect p50 | p95 | p99 | CPU idle ' + "$IdleSeconds s" + ' | CPU total | Peak working set |', '|---|---|---|---|---|---|---|---|')
+$header = "| Watcher | Files seen | Detect p50 | p95 | p99 | CPU idle $IdleSeconds s | CPU total | Peak working set | Private bytes |"
+$lines = @($header, '|---|---|---|---|---|---|---|---|---|')
 foreach ($r in $results) {
-    $lines += ('| {0} | {1} / {2} | {3} ms | {4} ms | {5} ms | {6} ms | {7} ms | {8:N0} KB |' -f
-        $r.tool, $r.files, $Files, $r.detect_p50_ms, $r.detect_p95_ms, $r.detect_p99_ms, $r.idle_cpu_ms, $r.cpu_ms, $r.peak_working_set_kb)
+    $lines += ('| {0} | {1} / {2} | {3} ms | {4} ms | {5} ms | {6} ms | {7} ms | {8:N0} KB | {9:N0} KB |' -f
+        $r.tool, $r.files, $Files, $r.detect_p50_ms, $r.detect_p95_ms, $r.detect_p99_ms, $r.idle_cpu_ms, $r.cpu_ms, $r.peak_working_set_kb, $r.private_kb)
 }
 $table = $lines -join "`n"
 Write-Host $table

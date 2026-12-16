@@ -57,6 +57,8 @@ try {
     $baselineWs = Get-PrivateWorkingSetKB $process.Id
     $baselinePrivate = $process.PrivateMemorySize64
     $cpu0 = $process.TotalProcessorTime
+    $threads0 = Get-TidyThreadCycles -Process $process
+    $cycles0 = Get-TidyCycles -Process $process
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
 
     for ($i = 0; $i -lt $Files; $i++) {
@@ -79,14 +81,38 @@ try {
     $wallMs = $clock.Elapsed.TotalMilliseconds
     $process.Refresh()
     $cpuMs = ($process.TotalProcessorTime - $cpu0).TotalMilliseconds
+    $cycles1 = Get-TidyCycles -Process $process
+    $threads1 = Get-TidyThreadCycles -Process $process
     $peakWs = [Math]::Max($peakWs, (Get-PrivateWorkingSetKB $process.Id))
 
     Start-Sleep -Milliseconds 500
+    Stop-Tidy -Process $process -TimeoutSec 20   # writes the session summary line
     $latencies = @()
+    $moveMs = @()
+    $overflows = 0
+    $session = ''
     foreach ($line in ((Read-SharedText -Path $sandbox.Log) -split "`r?`n")) {
         if ($line -match 'event_to_move_ms=(\d+)') { $latencies += [double]$Matches[1] }
+        if ($line -match '\] (rename|copy\+delete) ([\d.]+) ms') { $moveMs += [double]$Matches[2] }
+        if ($line.Contains('change buffer overflowed')) { $overflows++ }
+        if ($line -match '\[engine\] (session: .*)$') { $session = $Matches[1] }
     }
     $remaining = @([System.IO.Directory]::GetFiles($in)).Count
+
+    # Which thread used the CPU (exact cycle counts; threads that came and went
+    # during the burst are not listed).
+    $totalCycles = [double]($cycles1 - $cycles0)
+    $threadLines = @('| Thread | Start address | Cycles | Share |', '|---|---|---|---|')
+    foreach ($id in ($threads1.Keys | Sort-Object)) {
+        $t = $threads1[$id]
+        $delta = $t.Cycles
+        if ($threads0.ContainsKey($id)) { $delta = $t.Cycles - $threads0[$id].Cycles }
+        $label = $t.Name
+        if (-not $label) { $label = "$id" }
+        $share = 0.0
+        if ($totalCycles -gt 0) { $share = 100.0 * $delta / $totalCycles }
+        $threadLines += ('| {0} | {1} | {2:N0} | {3:N1} % |' -f $label, $t.Start, $delta, $share)
+    }
 
     $activeMs = [Math]::Max(1.0, $wallMs - $QuietMs)  # Tidy has nothing to do during the quiet period
     $rows = [ordered]@{
@@ -100,16 +126,18 @@ try {
         'Tidy CPU, one core, while it had work (wall minus quiet period)' = '{0:N1} % (target < 15 %)' -f (100.0 * $cpuMs / $activeMs)
         'Private bytes growth (peak)' = '{0:N0} KB (target <= 10 MB)' -f (($peakPrivate - $baselinePrivate) / 1KB)
         'Private working set before / after' = '{0:N0} KB / {1:N0} KB' -f $baselineWs, $peakWs
+        'Move call (mover only) p50 / p95' = '{0} / {1} ms' -f (Percentile $moveMs 0.5), (Percentile $moveMs 0.95)
+        'Change-buffer overflows (rescans)' = "$overflows"
+        'Engine session line' = $session
     }
     $lines = @('| Metric | Value |', '|---|---|')
     foreach ($k in $rows.Keys) { $lines += "| $k | $($rows[$k]) |" }
-    $table = $lines -join "`n"
+    $table = ($lines -join "`n") + "`n`n" + ($threadLines -join "`n")
     Write-Host $table
     $title = "Burst of $Files files"
     if ($IntervalMs -gt 0) { $title = "$Files files, one every $IntervalMs ms" }
     Write-Host "## $title"
     if ($env:GITHUB_STEP_SUMMARY) { Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### $title`n`n$table`n" }
-    Stop-Tidy -Process $process -TimeoutSec 20
 } finally {
     if ($null -ne $process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }
     Remove-TidySandbox -Sandbox $sandbox

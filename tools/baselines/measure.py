@@ -26,9 +26,14 @@ def process_stats():
     """(cpu_ms, peak_working_set_kb, private_kb) of this process."""
     counters = PROCESS_MEMORY_COUNTERS_EX()
     counters.cb = ctypes.sizeof(counters)
-    kernel32 = ctypes.windll.kernel32
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    # Explicit types: the pseudo-handle (-1) does not fit ctypes' default int.
     kernel32.GetCurrentProcess.restype = wt.HANDLE
-    kernel32.K32GetProcessMemoryInfo(kernel32.GetCurrentProcess(), ctypes.byref(counters), counters.cb)
+    kernel32.GetCurrentProcess.argtypes = []
+    kernel32.K32GetProcessMemoryInfo.restype = wt.BOOL
+    kernel32.K32GetProcessMemoryInfo.argtypes = [wt.HANDLE, ctypes.POINTER(PROCESS_MEMORY_COUNTERS_EX), wt.DWORD]
+    if not kernel32.K32GetProcessMemoryInfo(kernel32.GetCurrentProcess(), ctypes.byref(counters), counters.cb):
+        raise ctypes.WinError(ctypes.get_last_error())
     cpu_ms = time.process_time() * 1000.0
     return round(cpu_ms, 1), counters.PeakWorkingSetSize // 1024, counters.PrivateUsage // 1024
 

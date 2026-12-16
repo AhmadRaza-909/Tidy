@@ -83,14 +83,14 @@ function Invoke-Scenario([string]$Name, [string[]]$ExtraArgs, [bool]$Organize) {
         rules = @(@{ name = 'Bin'; extensions = @('bin'); destination = $out })
     } | ConvertTo-Json -Depth 5
     [System.IO.File]::WriteAllText((Join-Path $sandbox.Dir 'config.json'), $config, (New-Object System.Text.UTF8Encoding($false)))
-    $names = @()
+    $fileNames = @()   # not $names: PowerShell variables ignore case, and $Name is the scenario
     if ($Organize) {
         $payload = New-Object byte[] ($FileKB * 1KB)
         (New-Object System.Random 11).NextBytes($payload)
         for ($i = 0; $i -lt $Files; $i++) {
-            $name = 'f{0:D5}.bin' -f $i
-            [System.IO.File]::WriteAllBytes((Join-Path $staging $name), $payload)
-            $names += $name
+            $fileName = 'f{0:D5}.bin' -f $i
+            [System.IO.File]::WriteAllBytes((Join-Path $staging $fileName), $payload)
+            $fileNames += $fileName
         }
     }
     $process = Start-Tidy -Exe $sandbox.Exe -Arguments (@('--portable', '--headless') + $ExtraArgs)
@@ -99,8 +99,8 @@ function Invoke-Scenario([string]$Name, [string[]]$ExtraArgs, [bool]$Organize) {
         Start-Sleep -Seconds 2
         $clock = [System.Diagnostics.Stopwatch]::StartNew()
         $task = Start-Foreground
-        foreach ($name in $names) {  # same-volume renames: the files "arrive" at once
-            [System.IO.File]::Move((Join-Path $staging $name), (Join-Path $in $name))
+        foreach ($fileName in $fileNames) {  # same-volume renames: the files "arrive" at once
+            [System.IO.File]::Move((Join-Path $staging $fileName), (Join-Path $in $fileName))
         }
         $tidyMs = 0
         $foregroundMs = 0
