@@ -119,7 +119,8 @@ if (Test-Path -LiteralPath $testExe) {
 
 # --- Tests ------------------------------------------------------------------
 if (-not $NoTest) {
-    Invoke-Native ctest @('--test-dir', $BuildDir, '--output-on-failure', '--no-tests=error')
+    # --verbose keeps each test's own output (test counts, timings) in the log as evidence.
+    Invoke-Native ctest @('--test-dir', $BuildDir, '--verbose', '--no-tests=error')
 }
 
 Write-Host "Build OK: $exe" -ForegroundColor Green

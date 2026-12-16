@@ -17,6 +17,8 @@ public static class TidyNative {
     public static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")]
     public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool QueryProcessCycleTime(IntPtr process, out ulong cycles);
 }
 '@
 }
@@ -117,10 +119,24 @@ function Stop-Tidy {
     }
 }
 
+function Get-TidyCycles {
+    <#
+    Exact CPU cycles consumed by all threads of the process so far. Unlike
+    TotalProcessorTime, which the kernel samples at clock ticks (~15.6 ms), the cycle
+    counter is read from the processor on every context switch.
+    #>
+    param([Parameter(Mandatory = $true)][System.Diagnostics.Process]$Process)
+    [uint64]$cycles = 0
+    if (-not [TidyNative]::QueryProcessCycleTime($Process.Handle, [ref]$cycles)) {
+        throw "QueryProcessCycleTime failed for PID $($Process.Id)"
+    }
+    return $cycles
+}
+
 function Assert-True {
     param([Parameter(Mandatory = $true)][bool]$Condition, [Parameter(Mandatory = $true)][string]$Message)
     if (-not $Condition) { throw "ASSERTION FAILED: $Message" }
 }
 
 Export-ModuleMember -Function Test-TidyRunningInSession, New-TidySandbox, Remove-TidySandbox, Start-Tidy,
-    Read-SharedText, Wait-TidyLog, Get-TidyWindow, Stop-Tidy, Assert-True
+    Read-SharedText, Wait-TidyLog, Get-TidyWindow, Stop-Tidy, Get-TidyCycles, Assert-True

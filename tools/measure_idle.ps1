@@ -47,13 +47,16 @@ try {
     $threadsStart = $process.Threads.Count
     $handlesStart = $process.HandleCount
     $cpuStart = $process.TotalProcessorTime
+    $cyclesStart = Get-TidyCycles -Process $process
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
 
     Start-Sleep -Seconds $Seconds
 
+    $cyclesEnd = Get-TidyCycles -Process $process
     $process.Refresh()
     $clock.Stop()
     $cpuUsed = $process.TotalProcessorTime - $cpuStart
+    $cyclesUsed = $cyclesEnd - $cyclesStart
     $cpuPercent = 100.0 * $cpuUsed.TotalMilliseconds / $clock.Elapsed.TotalMilliseconds
     $privateWs = Get-PrivateWorkingSet -ProcessId $process.Id
 
@@ -66,7 +69,8 @@ try {
         'Executable size'            = '{0:N0} bytes ({1:N1} KB)' -f $exeItem.Length, ($exeItem.Length / 1KB)
         'Startup to ready'           = $startupText
         'Idle window'                = '{0:N0} s (after {1} s settle)' -f $clock.Elapsed.TotalSeconds, $SettleSeconds
-        'CPU time used in window'    = '{0:N1} ms' -f $cpuUsed.TotalMilliseconds
+        'CPU cycles used in window'  = '{0:N0}' -f $cyclesUsed
+        'CPU time used in window'    = '{0:N1} ms (tick-sampled)' -f $cpuUsed.TotalMilliseconds
         'Average CPU (one core)'     = '{0:N3} %' -f $cpuPercent
         'Private working set'        = $privateWsText
         'Working set (incl. shared)' = '{0:N0} KB' -f ($process.WorkingSet64 / 1KB)
