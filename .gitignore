@@ -1,0 +1,14 @@
+# Build output
+/build/
+/out/
+CMakeUserPresets.json
+
+# Visual Studio / VS Code local state
+.vs/
+.vscode/
+*.user
+*.suo
+
+# Local test and benchmark output
+/tools/results/
+*.log
