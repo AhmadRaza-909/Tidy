@@ -71,9 +71,9 @@ void Engine::Run() noexcept {
     // Shows up as the thread name in Process Explorer and debuggers.
     SetThreadDescription(GetCurrentThread(), L"tidy-worker");
 
-    // Background mode lowers this thread's CPU scheduling, I/O and memory
-    // priority, so organizing files never competes with foreground work.
-    // It can only be applied by a thread to itself.
+    // Background mode lowers this thread's resource scheduling priorities
+    // (very low I/O priority, low memory priority), so organizing files does
+    // not compete with foreground work. Only a thread can apply it to itself.
     if (!SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN)) {
         std::wstring message = L"could not enter background mode, error ";
         AppendDecimal(message, GetLastError());
