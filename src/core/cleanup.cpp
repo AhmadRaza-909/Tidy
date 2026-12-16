@@ -7,6 +7,7 @@
 #include "core/text.h"
 #include "core/win.h"
 
+#include <shellapi.h> // FOF_* flags (excluded by WIN32_LEAN_AND_MEAN)
 #include <shlobj.h>
 #include <shobjidl.h>
 
