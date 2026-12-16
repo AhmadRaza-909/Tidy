@@ -32,12 +32,20 @@ try {
     Assert-True (-not $first.HasExited) 'first instance exited during startup'
     Assert-True ((Get-TidyWindow -Process $first) -ne [IntPtr]::Zero) 'hidden tray window not found'
 
+    # Process.Start + WaitForExit (an event wait on the process handle), not
+    # Start-Process -Wait, which adds about a second of its own overhead.
+    $info = New-Object System.Diagnostics.ProcessStartInfo($sandbox.Exe, '--portable')
+    $info.UseShellExecute = $false
     $timer = [System.Diagnostics.Stopwatch]::StartNew()
-    $second = Start-Process -FilePath $sandbox.Exe -ArgumentList '--portable' -PassThru -Wait
+    $second = [System.Diagnostics.Process]::Start($info)
+    $exited = $second.WaitForExit(5000)
     $timer.Stop()
-    Write-Host "second launch exited with code $($second.ExitCode) after $($timer.ElapsedMilliseconds) ms"
+    Assert-True $exited 'second launch did not exit within 5 s'
+    # Kernel timestamps: from process creation to process exit.
+    $lifetimeMs = ($second.ExitTime - $second.StartTime).TotalMilliseconds
+    Write-Host ("second launch exited with code {0}: process lifetime {1:N1} ms, launch-to-exit as seen by the test {2} ms" -f
+                $second.ExitCode, $lifetimeMs, $timer.ElapsedMilliseconds)
     Assert-True ($second.ExitCode -eq 0) "second launch exit code was $($second.ExitCode), expected 0"
-    Assert-True ($timer.ElapsedMilliseconds -lt 5000) 'second launch took longer than 5 s'
 
     $shown = Wait-TidyLog -Path $sandbox.Log -Text 'show requested by another launch' -TimeoutSec 10
     Write-Host "first instance: $shown"
