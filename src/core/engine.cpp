@@ -110,7 +110,11 @@ unsigned long Engine::Start(const Settings& settings) {
         }
         ApplyAllSettings(initial);
         std::wstring message = L"watching ";
-        AppendDecimal(message, static_cast<std::uint64_t>(watcher_.ActiveWatches()));
+        // Count from the worker's own state: the watcher thread's counter is
+        // updated asynchronously and may not have caught up yet.
+        const auto available = std::count_if(folders_.begin(), folders_.end(),
+                                              [](const FolderState& f) { return f.available; });
+        AppendDecimal(message, static_cast<std::uint64_t>(available));
         message += L" folder(s): startup_us=";
         AppendDecimal(message, MicrosecondsSinceProcessStart());
         log_.Write(LogLevel::Info, kTag, message);
