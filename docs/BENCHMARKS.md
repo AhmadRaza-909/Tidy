@@ -19,6 +19,20 @@ section 10) must come from a real Windows 10/11 PC; see "How to measure" below.
 | Handles | constant | 123 at start and end of idle window | CI, M0 | constant |
 | Threads | UI + watcher + worker | 2 after settling (UI + worker) | CI, M0 | on budget |
 
+## M1 watcher (CI)
+
+Run `49907416568`, commit `8755984`, Release, 2026-12-16. From `tidy_tests` output and
+`tools/measure_idle.ps1 -Seconds 60`.
+
+| Check | Result |
+|---|---|
+| 1,000 files created in a tight loop, quiet period 500 ms | 1,000 ready, 0 missing, 0 duplicates, 0 events dropped by the queue |
+| 1,000 files created while the watcher thread was suspended (forced overflow) | kernel reported the overflow; the rescan found all 1,000 |
+| Engine threads idle for 2 s (`QueryThreadCycleTime`) | worker 0 cycles, watcher 0 cycles |
+| Deleted watched folder | watch ends with error 5; folder marked unavailable; recovers on retry, and the file created while it was away is found |
+| `tidy.exe` idle 60 s | 3 threads after settling (UI, worker, watcher), handles 129 / 129, private working set 992 KB, startup 20.6 ms |
+| `tidy.exe` size | 249,344 bytes (243.5 KB) |
+
 ## M0 baseline (CI)
 
 Run: GitHub Actions run `49900201047`, commit `08b203e`, job "Release", 2026-12-16.

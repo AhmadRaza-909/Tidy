@@ -83,3 +83,40 @@ Format: **D-NNN Title** (milestone), then decision, reason, and consequences.
 ### D-017 Integration tests isolate themselves (M0)
 - **Decision:** Each PowerShell test copies `tidy.exe` to a fresh temp folder and runs it with `--portable`. If a real Tidy is already running in the session, the test exits with code 77, which ctest reports as "skipped".
 - **Reason:** Without this, running the tests on a developer's PC would write into their real `%APPDATA%\Tidy`. Worse, the single-instance mutex would send the test's launches to their running Tidy. The copied exe also exercises D-003's GUID fallback path.
+
+## M1 Watcher
+
+### D-018 Directories are opened on the worker, reads are issued on the watcher (M1)
+- **Decision:** `Watcher::Add` (worker thread) calls `CreateFileW` on the folder, associates the handle with the completion port and posts the folder to the watcher thread, which issues every `ReadDirectoryChangesW`.
+- **Reason:** Opening a folder on an offline network share can block for tens of seconds. If the watcher thread did it, every other folder's notifications would wait. Issuing all reads from the one long-lived watcher thread keeps ownership simple: a `Folder` is freed only on that thread, and only after its last read has completed (an `OVERLAPPED` must stay valid until then).
+
+### D-019 Two buffers per folder, re-armed before decoding (M1)
+- **Decision:** Each folder has two 64 KB buffers. When a read completes, the next read goes into the other buffer, and only then is the completed one decoded.
+- **Reason:** FR-W3 says re-arm immediately. The kernel also keeps changes that arrive between reads in its own buffer, but that buffer has the same size, so the shorter the gap, the fewer overflows. Memory cost: 128 KB per watched folder, of which only the touched pages become resident.
+
+### D-020 Watcher-to-worker queue is one reusable buffer of records (M1)
+- **Decision:** `EventQueue` stores events as packed records in a `std::vector<wchar_t>`. The worker swaps the whole vector out under the lock. The queue is capped at 4 MB; beyond that, a folder's further events become a single "overflow" marker.
+- **Reason:** SPEC.md section 8 asks for no per-event heap churn. The watcher only appends to an already-sized buffer, and the vectors keep their capacity across swaps. The cap turns a stalled worker into a rescan instead of unbounded memory growth: memory is bounded and nothing is lost, because the rescan finds the files.
+
+### D-021 Rescans only pick up recent files (M1)
+- **Decision:** After an overflow, a rescan considers files whose creation or last-write time is at most 2 s before the watch was armed. After an unavailable folder returns, the cut-off is the moment it became unavailable.
+- **Reason:** A rescan must never organize files that were in the folder before Tidy started; FR-D4 makes that an explicit user action. **Limitation:** a file moved into the folder (rename on the same volume keeps old timestamps) while the change buffer overflowed is not picked up until it changes again.
+
+### D-022 Debounce keys fold ASCII case only (M1)
+- **Decision:** `PathKeyHash`/`PathKeyEqual` compare ASCII letters case-insensitively and other characters exactly. Lookups are heterogeneous (C++20), so a lookup never allocates.
+- **Reason:** The watcher always reports the same spelling for the same file, so full Unicode case folding is not needed for de-duplication, and per-event `LCMapStringEx` calls plus key copies would be per-event allocations.
+
+### D-023 Monotonic millisecond clock from QueryPerformanceCounter (M1)
+- **Decision:** Debounce deadlines use QPC converted to milliseconds; the waitable timer is armed with a relative due time for the earliest deadline only, and cancelled when nothing is pending. Deadlines are taken with a 1 ms tolerance.
+- **Reason:** `GetTickCount64` advances in ~15.6 ms steps, so a timer could fire "early" relative to it and cause an extra wake-up. With nothing pending, no timer is armed at all, which is what makes the idle measurement exactly 0 cycles.
+
+### D-024 Watcher thread runs at normal priority (M1)
+- **Decision:** Only the worker enters background mode. The watcher thread keeps normal priority (process-wide EcoQoS still applies).
+- **Reason:** The watcher's only job is to drain kernel buffers quickly enough to avoid overflow; it does no file I/O. Lowering it would trade overflows (and rescans) for nothing.
+
+### D-025 Overflow is tested by suspending the idle watcher thread (M1)
+- **Decision:** Tests force a buffer overflow by `SuspendThread` on the watcher while it is blocked in `GetQueuedCompletionStatus`, creating 1,000+ files, then `ResumeThread`.
+- **Reason:** Overflow depends on timing and is otherwise not reproducible. A thread blocked in a kernel wait holds no user-mode locks, so suspending it there is safe. CI shows the kernel reports the overflow, and the rescan then finds every file.
+
+### D-026 Deleted watched folder reports ERROR_ACCESS_DENIED (M1)
+- **Observation:** When the watched folder is deleted, the pending read completes with error 5 (`ERROR_ACCESS_DENIED`, from `STATUS_DELETE_PENDING`). The watch handle is closed *before* the failure is reported, because a deleted folder disappears only when its last handle closes; otherwise re-creating it immediately would fail.

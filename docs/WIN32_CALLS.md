@@ -52,6 +52,32 @@ folders, **[win]** window manager and messages.
 | `WideCharToMultiByte(CP_UTF8)` | `AppendUtf8` | Windows paths are UTF-16; the log is UTF-8. Unpaired surrogates (legal in NTFS names) become U+FFFD. | [unicode] |
 | `CompareStringOrdinal(..., TRUE)` | `EqualsIgnoreCase` | Case-insensitive comparison with the OS's ordinal upper-case table, the same rule NTFS uses for file names; independent of the user's locale. | [unicode] [fs] case-insensitive names |
 
+### Watching folders (`watcher.cpp`, M1)
+
+| Call | Where | Why | Concept |
+|---|---|---|---|
+| `CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1)` | `Watcher::Start` | Creates the completion port: a kernel queue of finished I/O requests. Concurrency 1: one thread services it. | [io] I/O completion ports |
+| `CreateFileW(dir, FILE_LIST_DIRECTORY, FILE_SHARE_READ \| FILE_SHARE_WRITE \| FILE_SHARE_DELETE, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS \| FILE_FLAG_OVERLAPPED)` | `Watcher::Add` | Opens the folder itself. `BACKUP_SEMANTICS` is required for directory handles; `OVERLAPPED` makes every I/O on the handle asynchronous; full sharing lets the user rename or delete the folder while Tidy watches it. | [io] asynchronous handles, [fs] share modes |
+| `GetFileInformationByHandle` | `Watcher::Add` | Confirms it is a directory and records the volume serial number (used for same-volume detection in M2). | [fs] |
+| `CreateIoCompletionPort(dir, port, key, 0)` | `Watcher::Add` | Associates the folder handle with the port; its completions arrive with the folder as completion key. | [io] |
+| `PostQueuedCompletionStatus` | `Add`, `Remove`, `Stop` | Hands folders and control requests to the watcher thread through the same queue as I/O completions, so the thread has one blocking point. | [io] [sync] |
+| `ReadDirectoryChangesW(dir, buffer, 64 KB, recursive, FILE_NAME \| SIZE \| LAST_WRITE [\| DIR_NAME], nullptr, &overlapped, nullptr)` | `Watcher::Arm` | Asks the file system to report changes. Returns at once; the result completes later on the port. Between calls the file system keeps changes in an internal buffer of the same size. | [io] asynchronous notification, [fs] change journaling in the FS driver |
+| `GetQueuedCompletionStatus(port, ..., INFINITE)` | `Watcher::Run` | The watcher's only blocking point. The thread uses no CPU until a read completes or a control packet arrives. `ERROR_NOTIFY_ENUM_DIR` or 0 bytes means the buffer overflowed (FR-W5). | [io] [thread] |
+| `CancelIoEx(dir, &overlapped)` | `Remove`, `Stop` | Cancels the pending read; the cancellation itself completes on the port (`ERROR_OPERATION_ABORTED`), and only then is the buffer freed. | [io] I/O cancellation and buffer lifetime |
+| `QueryPerformanceCounter` | `Watcher::OnCompletion` | Timestamps each completion for latency measurements, once per completion rather than per record. | [proc] high-resolution time |
+
+### Worker scheduling (`engine.cpp`, M1)
+
+| Call | Where | Why | Concept |
+|---|---|---|---|
+| `CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS)` | `Engine::Start` | A synchronization (auto-reset) timer object: the worker's only clock. | [sync] waitable timers |
+| `SetWaitableTimer(timer, -relative100ns, 0, ...)` / `CancelWaitableTimer` | `Engine::ArmTimer` | Armed for the earliest deadline only (next debounce expiry or folder retry); cancelled when nothing is pending, so an idle Tidy has no timer at all. | [sync] [thread] timer-driven instead of polling |
+| `WaitForMultipleObjects({stop, commands, queue, timer, log})` | `Engine::Run` | One wait for everything the worker reacts to. | [sync] |
+| `SetProcessInformation(ProcessPowerThrottling, EXECUTION_SPEED)` | `Engine::SetEfficiencyMode` | EcoQoS: lets Windows 11 run Tidy on efficiency cores at low clock speed. The UI turns it off while a window is open (M4). | [proc] power management, quality of service |
+| `GetFileAttributesExW` | `Engine::DrainEvents` | Size and last-write time at the latest event (first of FR-S3's two checks); one call per touched path per batch, not per event. | [fs] metadata from the cache |
+| `FindFirstFileExW(FindExInfoBasic, FIND_FIRST_EX_LARGE_FETCH)`, `FindNextFileW`, `FindClose` | `scan.cpp` | Rescans after an overflow or when a folder returns. Basic info skips the 8.3 name; large fetch asks for bigger batches. Reparse points are never followed. | [fs] directory enumeration |
+| `GetProcessTimes` | `Engine::Start` command | "watching ... startup_us=" log line: time from process creation to watching. | [proc] |
+
 ## tidy.exe (UI and startup)
 
 ### Single instance (`single_instance.cpp`)

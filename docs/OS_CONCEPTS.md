@@ -138,6 +138,59 @@ Renaming a file on the same volume (`MoveFileExW`, used for log rotation) change
 directory entries. It takes the same time for 1 KB or 1 GB, which is the core of the M2
 "same-volume rename vs cross-volume copy" benchmark.
 
+## 9. Asynchronous I/O and I/O completion ports (M1)
+
+Windows I/O is asynchronous at heart. Every request is an I/O Request Packet (IRP) that
+travels down the driver stack, and a driver may complete it much later. A *synchronous*
+`ReadFile` simply waits for that completion. With `FILE_FLAG_OVERLAPPED`, the call returns
+immediately (`ERROR_IO_PENDING`) and the caller learns about completion later.
+
+An **I/O completion port** is a kernel queue for those completions. Handles are
+associated with the port (`CreateIoCompletionPort(handle, port, key, 0)`). When any I/O on
+them finishes, the kernel queues a completion packet: bytes transferred, the
+`OVERLAPPED` pointer and the handle's key. Threads block in `GetQueuedCompletionStatus`
+until a packet arrives. The port also limits how many of its threads run at once (its
+concurrency value), which is how servers avoid context-switch storms. Tidy uses
+concurrency 1 and one thread.
+
+**In Tidy (`src/core/watcher.cpp`):** each watched folder is a directory handle with one
+outstanding `ReadDirectoryChangesW`. The file system driver (NTFS, ReFS, the SMB redirector)
+keeps a notification list per handle. When a file in the folder is created, renamed,
+resized or written, the driver copies a `FILE_NOTIFY_INFORMATION` record into the buffer
+and completes the IRP. One watcher thread waits on the port for all folders at once, so 1
+or 20 folders cost the same single thread. `PostQueuedCompletionStatus` lets other threads
+put their own packets into the same queue (add folder, remove folder, stop). The watcher
+therefore has exactly one place where it blocks.
+
+**Buffer lifetime and cancellation.** The `OVERLAPPED` structure and the buffer belong to
+the kernel until the request completes. Freeing them earlier corrupts memory. To stop
+watching, Tidy calls `CancelIoEx`; the cancelled request still completes on the port
+(with `ERROR_OPERATION_ABORTED`), and only then is the folder object freed.
+
+**Overflow.** Between two reads, changes collect in a kernel buffer of the size passed to
+the first call. If more changes arrive than fit, the details are thrown away, and the next
+read completes with `ERROR_NOTIFY_ENUM_DIR` (or zero bytes). Tidy then rescans the folder
+(FR-W5). A test reproduces this deterministically by suspending the idle watcher thread
+while 1,000 files are created (DECISIONS.md D-025).
+
+**Polling vs notification.** A polling organizer lists the folder every second. That costs
+a directory enumeration per second, even when nothing changes, adds up to a second of
+latency, and on a laptop prevents the CPU from staying in deep idle states. With
+completion ports, an idle Tidy has no runnable thread and no armed timer. The M1 test
+measures 0 CPU cycles on both engine threads over 2 s (docs/BENCHMARKS.md).
+
+## 10. Timers and debouncing (M1)
+
+A browser writes a download in thousands of small writes, and each write may produce a
+notification. Tidy must act once, after the file is finished. The worker keeps one entry
+per path (`PendingSet`). Every event pushes that entry's deadline to *now + quiet period*
+(1.5 s by default). A **waitable timer** is armed for the earliest deadline only. When it
+fires, every entry whose deadline has passed goes to the stability check. If nothing is
+pending, the timer is cancelled, so an idle Tidy has no timer at all. A waitable timer is
+a dispatcher object like an event (section 2). The worker waits on it together with
+everything else in one `WaitForMultipleObjects` call, so there are no sleep loops and no
+extra thread.
+
 ## 8. Process startup and memory accounting (M0)
 
 When `CreateProcess` runs, the kernel creates the process object and stamps its
