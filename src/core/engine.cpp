@@ -202,6 +202,13 @@ void Engine::LogSessionSummary() {
     AppendDecimal(message, ms(stageTimes_.move));
     message += L", record ";
     AppendDecimal(message, ms(stageTimes_.record));
+    message += L" (history ";
+    AppendDecimal(message, ms(stageTimes_.history));
+    message += L", log ";
+    AppendDecimal(message, ms(stageTimes_.log));
+    message += L", notify ";
+    AppendDecimal(message, ms(stageTimes_.notify));
+    message += L')';
     message += L", flush ";
     AppendDecimal(message, ms(stageTimes_.flush));
     log_.Write(LogLevel::Info, kTag, message);

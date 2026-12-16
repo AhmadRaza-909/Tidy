@@ -302,7 +302,10 @@ class Engine {
         std::uint64_t stability = 0; // CheckReady after the quiet period
         std::uint64_t match = 0;     // rules and destination
         std::uint64_t move = 0;      // MoveFileSafely
-        std::uint64_t record = 0;    // history line, log line, notification
+        std::uint64_t record = 0;    // all of OnMoved, which is:
+        std::uint64_t history = 0;   //   the history line (and loop-guard entry)
+        std::uint64_t log = 0;       //   the log line and counters
+        std::uint64_t notify = 0;    //   the UI notification
         std::uint64_t flush = 0;     // history group commit
     };
     StageTimes stageTimes_;

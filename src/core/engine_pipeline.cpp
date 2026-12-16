@@ -649,8 +649,11 @@ void Engine::OnMoved(const std::wstring& from, const std::wstring& ruleName, std
                      std::uint64_t lastEventQpc, const MoveResult& result,
                      const CompiledRule* rule) {
     if (result.outcome == MoveOutcome::Moved) {
+        const std::uint64_t historyStart = QpcNow();
         RememberMoved(result.finalPath);
         RecordMove(from, result, ruleName, size);
+        const std::uint64_t logStart = QpcNow();
+        stageTimes_.history += logStart - historyStart;
         std::wstring message =
             L"moved " + from + L" -> " + result.finalPath + L" [" + ruleName + L"] ";
         message += result.crossVolume ? L"copy+delete " : L"rename ";
@@ -667,7 +670,10 @@ void Engine::OnMoved(const std::wstring& from, const std::wstring& ruleName, std
         AcquireSRWLockExclusive(&statusLock_);
         ++stats_.moved;
         ReleaseSRWLockExclusive(&statusLock_);
+        const std::uint64_t notifyStart = QpcNow();
+        stageTimes_.log += notifyStart - logStart;
         Notify();
+        stageTimes_.notify += QpcNow() - notifyStart;
         return;
     }
     if (result.outcome == MoveOutcome::SkippedDuplicate) {
