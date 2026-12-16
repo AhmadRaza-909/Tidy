@@ -138,6 +138,29 @@ Renaming a file on the same volume (`MoveFileExW`, used for log rotation) change
 directory entries. It takes the same time for 1 KB or 1 GB, which is the core of the M2
 "same-volume rename vs cross-volume copy" benchmark.
 
+## 8. Process startup and memory accounting (M0)
+
+When `CreateProcess` runs, the kernel creates the process object and stamps its
+**creation time**. The loader then maps `tidy.exe` and its DLLs, runs their
+initialization, starts the C runtime and finally calls `wWinMain`. Tidy reports startup
+as *now minus creation time* (`GetProcessTimes`), so the number includes all of that.
+M0 measures about 20 ms to "tray icon up" on the CI VM.
+
+Three memory numbers matter, and they are often confused:
+
+- **Working set:** all physical pages currently mapped into the process. This includes
+  pages of system DLLs that are shared with every other process (about 6 MB of Tidy's
+  7 MB).
+- **Private working set:** only the resident pages that belong to Tidy alone. Task
+  Manager shows this as "Memory", and SPEC.md's 8 MB budget applies to it. M0 measures
+  under 1 MB.
+- **Private bytes / commit:** private memory Tidy has reserved against the page file,
+  resident or not.
+
+Statically linking the C runtime (`/MT`) puts the CRT inside `tidy.exe`. Its code pages
+are then shareable image pages, and there is no `vcruntime140.dll` to install.
+`build.ps1` checks that no CRT DLL is imported.
+
 ## 9. Asynchronous I/O and I/O completion ports (M1)
 
 Windows I/O is asynchronous at heart. Every request is an I/O Request Packet (IRP) that
@@ -297,26 +320,3 @@ Two independent mechanisms keep Tidy out of the way:
   thread's I/O and memory priority. Its file moves wait behind the user's foreground I/O.
 
 Benchmark 5 (M6) measures their combined effect on a foreground task.
-
-## 8. Process startup and memory accounting (M0)
-
-When `CreateProcess` runs, the kernel creates the process object and stamps its
-**creation time**. The loader then maps `tidy.exe` and its DLLs, runs their
-initialization, starts the C runtime and finally calls `wWinMain`. Tidy reports startup
-as *now minus creation time* (`GetProcessTimes`), so the number includes all of that.
-M0 measures about 20 ms to "tray icon up" on the CI VM.
-
-Three memory numbers matter, and they are often confused:
-
-- **Working set:** all physical pages currently mapped into the process. This includes
-  pages of system DLLs that are shared with every other process (about 6 MB of Tidy's
-  7 MB).
-- **Private working set:** only the resident pages that belong to Tidy alone. Task
-  Manager shows this as "Memory", and SPEC.md's 8 MB budget applies to it. M0 measures
-  under 1 MB.
-- **Private bytes / commit:** private memory Tidy has reserved against the page file,
-  resident or not.
-
-Statically linking the C runtime (`/MT`) puts the CRT inside `tidy.exe`. Its code pages
-are then shareable image pages, and there is no `vcruntime140.dll` to install.
-`build.ps1` checks that no CRT DLL is imported.

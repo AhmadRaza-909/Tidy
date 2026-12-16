@@ -152,6 +152,10 @@ folders, **[win]** window manager and messages.
 | `DwmSetWindowAttribute(DWMWA_USE_IMMERSIVE_DARK_MODE)`, `RegGetValueW(AppsUseLightTheme)` | Dark title bar when Windows uses the dark app theme (D-046). | [win] Desktop Window Manager |
 | `GetDateFormatEx`, `GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT)` | Activity times in the user's regional format. | [unicode] locales |
 | `MessageBoxW` | Only after a user action (hide tray icon, confirmations, errors), never unsolicited. | [win] |
+| `MonitorFromPoint(MONITOR_DEFAULTTONEAREST)` | Fallback popup position (no tray icon, hotkey): the monitor under the cursor. | [win] multi-monitor |
+| Dialog controls: `GetDlgItem`, `SetDlgItemTextW`, `GetDlgItemInt` / `SetDlgItemInt`, `CheckDlgButton` / `IsDlgButtonChecked`, `SendDlgItemMessageW`, `EnableWindow`, `MapDialogRect`, `EndDialog` | Reading and writing the controls of the dialog templates. `MapDialogRect` converts dialog units to pixels so list columns scale with the font and DPI. | [win] dialog manager |
+| List views (`ListView_InsertColumn`, `_InsertItem`, `_SetItemText`, `_GetItem`, `_SetCheckState` / `_GetCheckState`, `_SetExtendedListViewStyle(LVS_EX_CHECKBOXES \| LVS_EX_FULLROWSELECT)`, `LVN_ITEMCHANGED`) | Rules, folders, cleanup tasks, activity and dry-run plans. These are `SendMessageW(LVM_*)` macros from comctl32 v6. | [win] common controls |
+| Property sheets (`PropSheet_Changed`, `_PressButton`, `_SetWizButtons`, `_SetCurSel`, `GetParent(page)`) | Enables Apply when a draft changes, drives the wizard's Back/Next/Finish buttons. Each page is a child of the sheet window. | [win] |
 
 ### Start with Windows and errors (`system.cpp`, M4)
 
@@ -205,3 +209,4 @@ folders, **[win]** window manager and messages.
 | `GetProcessTimes(GetCurrentProcess())` | Creation time stamped by the kernel when the process object was created; startup time = now minus that (D-015). | [proc] process accounting |
 | `GetProcessMemoryInfo` (`K32GetProcessMemoryInfo`) | Working set (resident pages, including shared DLL pages) and private usage (commit charge) at startup. | [mem] working set vs commit |
 | `__ImageBase` (linker symbol) | The module's load address is its `HINSTANCE`; no `GetModuleHandle` call. | [proc] PE images |
+| `GetLastInputInfo`, `GetTickCount` | Seconds since the last keyboard or mouse input in this session (both are tick counts in milliseconds), supplied to the engine for "cleanup at idle". Called only when a cleanup task is due. | [win] [proc] session input state |
