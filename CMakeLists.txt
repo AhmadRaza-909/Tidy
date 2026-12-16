@@ -110,4 +110,11 @@ if(TIDY_BUILD_TESTS)
         tests/test_text.cpp)
     target_link_libraries(tidy_tests PRIVATE tidy_options tidy_core)
     add_test(NAME unit COMMAND tidy_tests)
+
+    add_test(NAME single_instance
+        COMMAND powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass
+                -File ${CMAKE_SOURCE_DIR}/tests/integration/single_instance.ps1
+                -Exe $<TARGET_FILE:tidy>)
+    # Exit code 77: skipped because a real Tidy is already running in this session.
+    set_tests_properties(single_instance PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
 endif()

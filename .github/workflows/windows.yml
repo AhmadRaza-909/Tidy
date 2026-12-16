@@ -1,0 +1,49 @@
+name: windows
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.config }}
+    # Pinned: windows-latest moved to Visual Studio 2026; SPEC.md fixes VS 2022.
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [Release, Debug]
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build and test
+        shell: pwsh
+        run: ./build.ps1 -Config ${{ matrix.config }}
+
+      - name: Idle measurement (60 s)
+        if: matrix.config == 'Release'
+        shell: pwsh
+        run: ./tools/measure_idle.ps1 -Exe build/release/bin/tidy.exe -Seconds 60
+
+      - name: Upload tidy.exe
+        if: matrix.config == 'Release'
+        uses: actions/upload-artifact@v6
+        with:
+          name: tidy-exe
+          path: build/release/bin/tidy.exe
+          if-no-files-found: error
+
+      - name: Upload test log on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-log-${{ matrix.config }}
+          path: build/*/Testing/Temporary/LastTest*.log
+          if-no-files-found: ignore
