@@ -33,6 +33,11 @@ jobs:
         shell: pwsh
         run: ./tools/measure_idle.ps1 -Exe build/release/bin/tidy.exe -Seconds 60
 
+      - name: Demo script, unattended (docs/DEMO.md)
+        if: matrix.config == 'Release'
+        shell: pwsh
+        run: ./tools/demo.ps1 -Exe build/release/bin/tidy.exe -NoPause
+
       - name: Upload tidy.exe
         if: matrix.config == 'Release'
         uses: actions/upload-artifact@v6
@@ -87,10 +92,12 @@ jobs:
           ./tools/measure_idle.ps1 -Exe bin/tidy.exe -Seconds 60
 
   # SPEC.md section 10 benchmarks. Long (about 40 minutes), so they run only for
-  # commits whose message contains [bench]. Results go to the job summary and log.
+  # commits whose message contains [bench] ([bench-quick] skips the two 10-minute
+  # idle runs). Every benchmark step runs even if an earlier one failed. Results
+  # go to the job summary and the log.
   bench:
     name: Benchmarks
-    if: contains(github.event.head_commit.message, '[bench]')
+    if: contains(github.event.head_commit.message, '[bench')
     runs-on: windows-2022
     timeout-minutes: 90
     defaults:
@@ -125,22 +132,28 @@ jobs:
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $text
           Get-Volume | Where-Object DriveLetter | Format-Table DriveLetter, FileSystem, Size, SizeRemaining
 
-      - name: 1a. Idle, window hidden (10 minutes)
-        run: ./tools/measure_idle.ps1 -Exe build/release/bin/tidy.exe -Seconds 600
-
-      - name: 1b. Idle, settings window open (10 minutes)
-        run: ./tools/measure_idle.ps1 -Exe build/release/bin/tidy.exe -Seconds 600 -OpenSettings
+      - name: Size breakdown of tidy.exe (linker map)
+        if: success() || failure()
+        run: |
+          $table = (python tools/map_summary.py build/release/bin/tidy.map --top 20) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw 'map_summary.py failed' }
+          Write-Host $table
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Where the bytes of tidy.exe go`n`n$table`n"
 
       - name: 2a. Burst of 1,000 files
+        if: success() || failure()
         run: ./tools/bench_burst.ps1 -Exe build/release/bin/tidy.exe -Files 1000
 
       - name: 2b. 1,000 files, one every 20 ms
+        if: success() || failure()
         run: ./tools/bench_burst.ps1 -Exe build/release/bin/tidy.exe -Files 1000 -IntervalMs 20
 
       - name: 3. Tidy vs Python watchdog vs 1 s polling
+        if: success() || failure()
         run: ./tools/bench_watchers.ps1 -TidyWatch build/release/bin/tidy_watch.exe -Python python
 
       - name: 4. Same-volume vs cross-volume move
+        if: success() || failure()
         run: |
           $rows = @(& build/release/bin/tidy_bench_move.exe $env:TEMP $env:RUNNER_TEMP --sizes 1,100,1024 --runs 3)
           if ($LASTEXITCODE -ne 0) { throw "tidy_bench_move failed with exit code $LASTEXITCODE" }
@@ -156,6 +169,7 @@ jobs:
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Move time by size (median of 3)`n`n$table`n"
 
       - name: 5. Foreground compile while Tidy organizes 1,000 files
+        if: success() || failure()
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
           $vs = & $vswhere -latest -products * -version '[17.0,18.0)' -property installationPath
@@ -164,3 +178,11 @@ jobs:
           cmake -S . -B build/fg -G Ninja -DCMAKE_BUILD_TYPE=Release -DTIDY_BUILD_TESTS=OFF | Out-Null
           if ($LASTEXITCODE -ne 0) { throw 'configuring build/fg failed' }
           ./tools/bench_foreground.ps1 -Exe build/release/bin/tidy.exe -OtherVolumeDir $env:RUNNER_TEMP -CompileDir build/fg -Files 1000 -FileKB 1024
+
+      - name: 1a. Idle, window hidden (10 minutes)
+        if: (success() || failure()) && !contains(github.event.head_commit.message, '[bench-quick]')
+        run: ./tools/measure_idle.ps1 -Exe build/release/bin/tidy.exe -Seconds 600
+
+      - name: 1b. Idle, settings window open (10 minutes)
+        if: (success() || failure()) && !contains(github.event.head_commit.message, '[bench-quick]')
+        run: ./tools/measure_idle.ps1 -Exe build/release/bin/tidy.exe -Seconds 600 -OpenSettings
