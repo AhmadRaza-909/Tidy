@@ -27,6 +27,16 @@ struct WizardState {
     bool filling = false;
 };
 
+HWND g_wizard = nullptr; // the open wizard, for CancelSetupWizard (UI thread only)
+
+int CALLBACK WizardCallback(HWND sheet, UINT msg, LPARAM) {
+    if (msg == PSCB_INITIALIZED) {
+        g_wizard = sheet;
+        ApplyTitleBarTheme(sheet);
+    }
+    return 0;
+}
+
 WizardState* State(HWND page) {
     return reinterpret_cast<WizardState*>(GetWindowLongPtrW(page, DWLP_USER));
 }
@@ -265,13 +275,16 @@ bool RunSetupWizard(TrayApp& app, Settings& settings) {
     const std::wstring title = LoadStrCopy(IDS_WIZ_TITLE);
     PROPSHEETHEADERW header{};
     header.dwSize = sizeof(header);
-    header.dwFlags = PSH_PROPSHEETPAGE | PSH_WIZARD | PSH_AEROWIZARD | PSH_USEICONID;
+    header.dwFlags =
+        PSH_PROPSHEETPAGE | PSH_WIZARD | PSH_AEROWIZARD | PSH_USEICONID | PSH_USECALLBACK;
+    header.pfnCallback = &WizardCallback;
     header.hInstance = ModuleInstance();
     header.pszIcon = MAKEINTRESOURCEW(IDI_TIDY);
     header.pszCaption = title.c_str();
     header.nPages = 3;
     header.ppsp = pages;
     PropertySheetW(&header);
+    g_wizard = nullptr;
     if (!state.finished) {
         return false; // cancelled: Tidy keeps waiting for setup
     }

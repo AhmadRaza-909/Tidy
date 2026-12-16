@@ -41,11 +41,19 @@ function Test-TidyRunningInSession {
 }
 
 function New-TidySandbox {
-    <# Copies tidy.exe into a fresh temp folder. With --portable, all data and the log stay there. #>
-    param([Parameter(Mandatory = $true)][string]$Exe)
+    <#
+    Copies tidy.exe into a fresh temp folder. With --portable, all data and the log stay there.
+    -Configured writes a config.json with setup finished and no watched folders, so the
+    first-run wizard does not open and nothing on the machine is organized.
+    #>
+    param([Parameter(Mandatory = $true)][string]$Exe, [switch]$Configured)
     $dir = Join-Path ([System.IO.Path]::GetTempPath()) ('tidy-it-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
     New-Item -ItemType Directory -Path $dir | Out-Null
     Copy-Item -LiteralPath $Exe -Destination (Join-Path $dir 'tidy.exe')
+    if ($Configured) {
+        $json = '{"version":1,"setupComplete":true,"folders":[],"cleanup":[]}'
+        [System.IO.File]::WriteAllText((Join-Path $dir 'config.json'), $json, (New-Object System.Text.UTF8Encoding($false)))
+    }
     [pscustomobject]@{
         Dir = $dir
         Exe = (Join-Path $dir 'tidy.exe')

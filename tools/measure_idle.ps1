@@ -34,7 +34,7 @@ function Get-PrivateWorkingSet([int]$ProcessId) {
 }
 
 $exeItem = Get-Item -LiteralPath $Exe
-$sandbox = New-TidySandbox -Exe $exeItem.FullName
+$sandbox = New-TidySandbox -Exe $exeItem.FullName -Configured
 $process = $null
 try {
     $process = Start-Tidy -Exe $sandbox.Exe

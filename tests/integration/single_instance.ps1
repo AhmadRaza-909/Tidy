@@ -22,7 +22,7 @@ if (Test-TidyRunningInSession) {
     exit 77
 }
 
-$sandbox = New-TidySandbox -Exe $Exe
+$sandbox = New-TidySandbox -Exe $Exe -Configured
 $first = $null
 $again = $null
 try {

@@ -116,6 +116,18 @@ try {
 
     Stop-Tidy -Process $process -TimeoutSec 10
     Assert-True ($process.ExitCode -eq 0) "exit code $($process.ExitCode)"
+
+    # First run: no config.json, so the setup wizard opens (FR-D3). Exiting
+    # while it is open must still end the process cleanly.
+    Remove-Item -LiteralPath (Join-Path $sandbox.Dir 'config.json') -Force
+    $process = Start-Tidy -Exe $sandbox.Exe -Arguments @('--portable')
+    $wizard = Find-Window $process 'Set up Tidy' 15
+    Assert-True ($wizard -ne [IntPtr]::Zero) 'first-run wizard did not appear'
+    $fresh = Read-SharedText -Path (Join-Path $sandbox.Dir 'config.json') | ConvertFrom-Json
+    Assert-True (-not $fresh.setupComplete) 'first-run config must wait for the wizard'
+    Stop-Tidy -Process $process -TimeoutSec 10
+    Assert-True ($process.ExitCode -eq 0) "exit code with wizard open: $($process.ExitCode)"
+
     Write-Host ("PASS: ui smoke (idle {0} KB, settings open {1} KB, after close {2} KB)" -f $baseline, $open, $closed)
 } finally {
     if ($null -ne $process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }

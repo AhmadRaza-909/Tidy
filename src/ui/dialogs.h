@@ -39,5 +39,7 @@ bool ShowPlanDialog(HWND owner, PlanKind kind, const OrganizePlan& plan);
 // First-run wizard (FR-D3); returns true when finished or skipped (settings
 // filled in), false when cancelled.
 bool RunSetupWizard(TrayApp& app, Settings& settings);
+// Cancels the wizard if it is open (Tidy is exiting).
+void CancelSetupWizard();
 
 } // namespace tidy::ui

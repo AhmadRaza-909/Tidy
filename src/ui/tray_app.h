@@ -79,6 +79,7 @@ class TrayApp {
     void ApplyUiSettings(const Settings& previous);
     void NotifyMoves();
     HICON StateIcon(int resource);
+    void AfterModal();
 
     Engine& engine_;
     EngineBridge& bridge_;
@@ -87,6 +88,7 @@ class TrayApp {
     HWND popup_ = nullptr;
     HWND settings_ = nullptr;
     bool wizardOpen_ = false;
+    bool quitting_ = false; // WM_DESTROY seen; re-post WM_QUIT after nested modal loops
     int openWindows_ = 0;
     HICON icons_[3] = {};
     UINT taskbarCreatedMsg_ = 0;

@@ -272,6 +272,8 @@ LRESULT TrayApp::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) noexcept 
         return 0;
 
     case WM_DESTROY:
+        quitting_ = true;
+        CancelSetupWizard(); // a modal wizard must not keep the process alive
         if (hotkeyRegistered_) {
             UnregisterHotKey(hwnd_, kHotkeyId);
         }
@@ -494,6 +496,7 @@ void TrayApp::OpenOrganize(HWND owner) {
         engine_.OrganizeNow(plan.moves);
     }
     WindowClosed(nullptr);
+    AfterModal();
 }
 
 void TrayApp::OpenApprovals(HWND owner) {
@@ -507,6 +510,7 @@ void TrayApp::OpenApprovals(HWND owner) {
         engine_.ApprovePending();
     }
     WindowClosed(nullptr);
+    AfterModal();
 }
 
 void TrayApp::RunWizard() {
@@ -519,13 +523,24 @@ void TrayApp::RunWizard() {
     wizardOpen_ = true;
     WindowOpened(nullptr);
     Settings result = config_.settings;
-    if (RunSetupWizard(*this, result)) {
+    if (RunSetupWizard(*this, result) && !quitting_) {
         result.setupComplete = true;
         SaveSettings(result, nullptr);
     }
     WindowClosed(nullptr);
     wizardOpen_ = false;
-    Refresh();
+    if (!quitting_) {
+        Refresh();
+    }
+    AfterModal();
+}
+
+void TrayApp::AfterModal() {
+    // A nested modal loop (wizard, dialog, message box) may have consumed the
+    // WM_QUIT posted by WM_DESTROY; post it again so Run() returns.
+    if (quitting_) {
+        PostQuitMessage(0);
+    }
 }
 
 void TrayApp::HideTrayIcon(HWND owner) {
@@ -533,8 +548,10 @@ void TrayApp::HideTrayIcon(HWND owner) {
         // FR-U4: a one-time explanation of how to get Tidy back.
         const std::wstring text = Format(IDS_HIDE_EXPLAIN, {config_.settings.hotkey});
         const std::wstring title = LoadStrCopy(IDS_APP_NAME);
-        if (MessageBoxW(owner, text.c_str(), title.c_str(), MB_OKCANCEL | MB_ICONINFORMATION) !=
-            IDOK) {
+        const int answer =
+            MessageBoxW(owner, text.c_str(), title.c_str(), MB_OKCANCEL | MB_ICONINFORMATION);
+        AfterModal();
+        if (answer != IDOK || quitting_) {
             return;
         }
     }
