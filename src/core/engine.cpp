@@ -135,6 +135,7 @@ unsigned long Engine::Start(const Settings& settings) {
 
 void Engine::Stop(unsigned long timeoutMs) {
     bool clean = true;
+    const bool wasRunning = thread_ != nullptr;
     if (thread_ != nullptr) {
         InterlockedExchange(&cancelMoves_, 1); // abort an in-flight cross-volume copy
         SetEvent(stop_);
@@ -152,6 +153,9 @@ void Engine::Stop(unsigned long timeoutMs) {
         if (history_) {
             history_->Sync();
         }
+        if (wasRunning) {
+            LogSessionSummary();
+        }
         for (HANDLE* h : {&stop_, &commands_, &watching_, &timer_}) {
             if (*h != nullptr) {
                 CloseHandle(*h);
@@ -160,6 +164,31 @@ void Engine::Stop(unsigned long timeoutMs) {
         }
     }
     log_.Flush();
+}
+
+// One line per run for benchmarks and support: what the engine did and how
+// often it had to wait or recover.
+void Engine::LogSessionSummary() {
+    const EngineStats s = Stats();
+    std::wstring message = L"session: moved ";
+    AppendDecimal(message, s.moved);
+    message += L", failed ";
+    AppendDecimal(message, s.failed);
+    message += L", duplicates skipped ";
+    AppendDecimal(message, s.skippedDuplicates);
+    message += L", unmatched ";
+    AppendDecimal(message, s.unmatched);
+    message += L", in-use retries ";
+    AppendDecimal(message, s.inUseRetries);
+    message += L", changed rechecks ";
+    AppendDecimal(message, s.changedRechecks);
+    message += L", gave up (in use) ";
+    AppendDecimal(message, s.gaveUpInUse);
+    message += L", overflows ";
+    AppendDecimal(message, s.overflows);
+    message += L", events dropped ";
+    AppendDecimal(message, queue_.DroppedEvents());
+    log_.Write(LogLevel::Info, kTag, message);
 }
 
 void Engine::ApplySettings(const Settings& settings) {
@@ -476,6 +505,9 @@ void Engine::DrainEvents() {
             break;
         case EventKind::Overflow:
             if (FolderState* folder = FindFolder(event.folderId); folder && folder->available) {
+                AcquireSRWLockExclusive(&statusLock_);
+                ++stats_.overflows;
+                ReleaseSRWLockExclusive(&statusLock_);
                 log_.Write(LogLevel::Warn, kTag,
                            L"change buffer overflowed, rescanning " + folder->path);
                 Rescan(*folder, folder->armedFileTime);

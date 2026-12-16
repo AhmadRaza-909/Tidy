@@ -516,6 +516,9 @@ void Engine::ProcessFile(PendingFile& file) {
         file.hasSnapshot = true;
         file.size = info.size;
         file.lastWrite = info.lastWrite;
+        AcquireSRWLockExclusive(&statusLock_);
+        ++stats_.changedRechecks;
+        ReleaseSRWLockExclusive(&statusLock_);
         const std::uint64_t due = NowMs() + settings_.quietPeriodMs;
         pending_.Reschedule(std::move(file), due);
         return;
@@ -531,6 +534,9 @@ void Engine::ProcessFile(PendingFile& file) {
             return;
         }
         ++file.attempts;
+        AcquireSRWLockExclusive(&statusLock_);
+        ++stats_.inUseRetries;
+        ReleaseSRWLockExclusive(&statusLock_);
         const std::uint64_t due = NowMs() + delay;
         pending_.Reschedule(std::move(file), due);
         return;

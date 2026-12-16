@@ -79,6 +79,9 @@ struct EngineStats {
     std::uint64_t skippedDuplicates = 0;
     std::uint64_t unmatched = 0;
     std::uint64_t gaveUpInUse = 0;
+    std::uint64_t inUseRetries = 0;    // exclusive open failed, checked again later
+    std::uint64_t changedRechecks = 0; // size or time changed during the quiet period
+    std::uint64_t overflows = 0;       // change buffer overflowed, folder rescanned
 };
 
 // Snapshot for the tray tooltip, the popup status line and the tray icon state.
@@ -235,6 +238,7 @@ class Engine {
     void RunCleanupTask(const CleanupTask& task);
 
     void Notify();
+    void LogSessionSummary();
     std::uint64_t NowMs() const;
 
     Logger& log_;

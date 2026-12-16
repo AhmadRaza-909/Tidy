@@ -1,6 +1,5 @@
 #include "core/mover.h"
 
-#include "core/destination.h"
 #include "core/path.h"
 #include "core/paths.h"
 #include "core/text.h"
@@ -175,8 +174,13 @@ MoveResult MoveFileSafely(const MoveRequest& request) {
         result.destinationProblem = true;
         return result;
     }
-    bool sameVolume = SameVolume(request.source, request.destinationDir);
-    result.crossVolume = !sameVolume;
+    // Try a rename first. Across volumes MoveFileExW without
+    // MOVEFILE_COPY_ALLOWED fails with ERROR_NOT_SAME_DEVICE and changes
+    // nothing; only then is the file copied. This costs one failed call for
+    // cross-volume moves instead of resolving both volume paths
+    // (GetVolumePathNameW walks every path component) for every move, and
+    // it also catches mount points and junctions inside the destination.
+    bool sameVolume = true;
     const std::wstring sourceExtended = ToExtendedPath(request.source);
 
     ConflictStyle style = request.style;
@@ -233,7 +237,7 @@ MoveResult MoveFileSafely(const MoveRequest& request) {
             continue; // someone created the name since the pre-check
         }
         if (error == ERROR_NOT_SAME_DEVICE && sameVolume) {
-            sameVolume = false; // mount point or junction we could not see
+            sameVolume = false; // another volume: copy + delete with the same name
             result.crossVolume = true;
             --n;
             continue;
