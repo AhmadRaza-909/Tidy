@@ -47,12 +47,14 @@ try {
     $threadsStart = $process.Threads.Count
     $handlesStart = $process.HandleCount
     $cpuStart = $process.TotalProcessorTime
+    $threadsBefore = Get-TidyThreadCycles -Process $process
     $cyclesStart = Get-TidyCycles -Process $process
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
 
     Start-Sleep -Seconds $Seconds
 
     $cyclesEnd = Get-TidyCycles -Process $process
+    $threadsAfter = Get-TidyThreadCycles -Process $process
     $process.Refresh()
     $clock.Stop()
     $cpuUsed = $process.TotalProcessorTime - $cpuStart
@@ -83,6 +85,28 @@ try {
     foreach ($key in $rows.Keys) { $lines += "| $key | $($rows[$key]) |" }
     $lines += ''
     $lines += "Raw ready line: ``$ready``"
+
+    # Per-thread view: which thread used the cycles, and which threads came or went.
+    # Threads that exited during the window are counted up to their last sample.
+    $lines += ''
+    $lines += '| Thread | Name | Cycles in window | Present |'
+    $lines += '|---|---|---|---|'
+    $ids = @($threadsBefore.Keys) + @($threadsAfter.Keys) | Sort-Object -Unique
+    foreach ($id in $ids) {
+        $before = $threadsBefore[$id]
+        $after = $threadsAfter[$id]
+        $name = ''
+        if ($null -ne $after) { $name = $after.Name } else { $name = $before.Name }
+        if (-not $name) { $name = '(unnamed)' }
+        if ($null -ne $before -and $null -ne $after) {
+            $delta = '{0:N0}' -f ($after.Cycles - $before.Cycles); $present = 'start and end'
+        } elseif ($null -ne $after) {
+            $delta = '{0:N0}' -f $after.Cycles; $present = 'end only'
+        } else {
+            $delta = 'n/a (exited)'; $present = 'start only'
+        }
+        $lines += "| $id | $name | $delta | $present |"
+    }
     $table = $lines -join "`n"
     Write-Host $table
     if ($env:GITHUB_STEP_SUMMARY) {

@@ -19,6 +19,16 @@ public static class TidyNative {
     public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool QueryProcessCycleTime(IntPtr process, out ulong cycles);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern IntPtr OpenThread(uint access, bool inherit, uint threadId);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool QueryThreadCycleTime(IntPtr thread, out ulong cycles);
+    [DllImport("kernel32.dll")]
+    public static extern int GetThreadDescription(IntPtr thread, out IntPtr description);
+    [DllImport("kernel32.dll")]
+    public static extern IntPtr LocalFree(IntPtr memory);
+    [DllImport("kernel32.dll")]
+    public static extern bool CloseHandle(IntPtr handle);
 }
 '@
 }
@@ -133,10 +143,39 @@ function Get-TidyCycles {
     return $cycles
 }
 
+function Get-TidyThreadCycles {
+    <#
+    Per-thread CPU cycles and names (SetThreadDescription) for every thread of the
+    process. Returns a hashtable: thread id -> object with Id, Name, Cycles.
+    #>
+    param([Parameter(Mandatory = $true)][System.Diagnostics.Process]$Process)
+    $THREAD_QUERY_LIMITED_INFORMATION = 0x0800
+    $Process.Refresh()
+    $result = @{}
+    foreach ($thread in $Process.Threads) {
+        $handle = [TidyNative]::OpenThread($THREAD_QUERY_LIMITED_INFORMATION, $false, [uint32]$thread.Id)
+        if ($handle -eq [IntPtr]::Zero) { continue }  # thread exited meanwhile
+        try {
+            [uint64]$cycles = 0
+            $null = [TidyNative]::QueryThreadCycleTime($handle, [ref]$cycles)
+            $name = ''
+            $text = [IntPtr]::Zero
+            if ([TidyNative]::GetThreadDescription($handle, [ref]$text) -ge 0 -and $text -ne [IntPtr]::Zero) {
+                $name = [System.Runtime.InteropServices.Marshal]::PtrToStringUni($text)
+                $null = [TidyNative]::LocalFree($text)
+            }
+            $result[[int]$thread.Id] = [pscustomobject]@{ Id = [int]$thread.Id; Name = $name; Cycles = $cycles }
+        } finally {
+            $null = [TidyNative]::CloseHandle($handle)
+        }
+    }
+    return $result
+}
+
 function Assert-True {
     param([Parameter(Mandatory = $true)][bool]$Condition, [Parameter(Mandatory = $true)][string]$Message)
     if (-not $Condition) { throw "ASSERTION FAILED: $Message" }
 }
 
 Export-ModuleMember -Function Test-TidyRunningInSession, New-TidySandbox, Remove-TidySandbox, Start-Tidy,
-    Read-SharedText, Wait-TidyLog, Get-TidyWindow, Stop-Tidy, Get-TidyCycles, Assert-True
+    Read-SharedText, Wait-TidyLog, Get-TidyWindow, Stop-Tidy, Get-TidyCycles, Get-TidyThreadCycles, Assert-True
