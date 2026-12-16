@@ -69,9 +69,17 @@ configure_file(src/version.h.in ${CMAKE_BINARY_DIR}/generated/version.h @ONLY)
 add_library(tidy_core STATIC
     src/core/cli.cpp
     src/core/engine.cpp
+    src/core/engine_pipeline.cpp
+    src/core/event_queue.cpp
+    src/core/filters.cpp
+    src/core/json.cpp
     src/core/log.cpp
+    src/core/path.cpp
     src/core/paths.cpp
-    src/core/text.cpp)
+    src/core/pending.cpp
+    src/core/scan.cpp
+    src/core/text.cpp
+    src/core/watcher.cpp)
 target_include_directories(tidy_core PUBLIC src ${CMAKE_BINARY_DIR}/generated)
 target_link_libraries(tidy_core
     PRIVATE tidy_options
@@ -96,6 +104,14 @@ target_link_libraries(tidy PRIVATE tidy_options tidy_core user32 shell32 comctl3
 target_link_options(tidy PRIVATE /MANIFEST:NO)
 
 # ---------------------------------------------------------------------------
+# Development tools (not shipped)
+# ---------------------------------------------------------------------------
+# tidy_watch: console harness for the watcher (M1), also the "Tidy" arm of the
+# watcher comparison benchmark (tools/bench_watchers.ps1).
+add_executable(tidy_watch tools/watch_console.cpp)
+target_link_libraries(tidy_watch PRIVATE tidy_options tidy_core)
+
+# ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
 if(TIDY_BUILD_TESTS)
@@ -105,9 +121,16 @@ if(TIDY_BUILD_TESTS)
         tests/check.cpp
         tests/test_cli.cpp
         tests/test_engine.cpp
+        tests/test_engine_watch.cpp
+        tests/test_event_queue.cpp
+        tests/test_filters.cpp
+        tests/test_json.cpp
         tests/test_log.cpp
+        tests/test_path.cpp
         tests/test_paths.cpp
-        tests/test_text.cpp)
+        tests/test_pending.cpp
+        tests/test_text.cpp
+        tests/test_watcher.cpp)
     target_link_libraries(tidy_tests PRIVATE tidy_options tidy_core)
     add_test(NAME unit COMMAND tidy_tests)
 

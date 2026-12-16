@@ -1,36 +1,101 @@
 #include "core/engine.h"
 
+#include "core/path.h"
+#include "core/scan.h"
 #include "core/text.h"
 
 #include <process.h>
 
-namespace tidy {
+#include <algorithm>
 
-Engine::Engine(Logger& log) : log_(log) {}
+namespace tidy {
+namespace {
+
+constexpr wchar_t kTag[] = L"engine";
+
+std::uint64_t Qpc() {
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    return static_cast<std::uint64_t>(now.QuadPart);
+}
+
+std::uint64_t NowFileTime() {
+    FILETIME now{};
+    GetSystemTimeAsFileTime(&now);
+    return FileTimeToU64(now.dwLowDateTime, now.dwHighDateTime);
+}
+
+std::uint64_t MicrosecondsSinceProcessStart() {
+    FILETIME created{}, exited{}, kernel{}, user{};
+    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) {
+        return 0;
+    }
+    FILETIME now{};
+    GetSystemTimePreciseAsFileTime(&now);
+    const std::uint64_t start = FileTimeToU64(created.dwLowDateTime, created.dwHighDateTime);
+    const std::uint64_t end = FileTimeToU64(now.dwLowDateTime, now.dwHighDateTime);
+    return end > start ? (end - start) / 10 : 0;
+}
+
+std::wstring WithError(std::wstring message, unsigned long error) {
+    message += L" (error ";
+    AppendDecimal(message, error);
+    message += L')';
+    return message;
+}
+
+} // namespace
+
+Engine::Engine(Logger& log, EngineOptions options)
+    : log_(log), options_(std::move(options)), watcher_(queue_, options_.watchBufferBytes) {}
 
 Engine::~Engine() {
     Stop();
 }
 
-unsigned long Engine::Start() {
+unsigned long Engine::Start(const Settings& settings) {
     if (thread_ != nullptr) {
         return ERROR_SUCCESS;
     }
-    if (log_.PendingEvent() == nullptr) {
-        return ERROR_INVALID_HANDLE;
-    }
+    LARGE_INTEGER frequency{};
+    QueryPerformanceFrequency(&frequency);
+    qpcFrequency_ = static_cast<std::uint64_t>(frequency.QuadPart);
+
     stop_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (stop_ == nullptr) {
-        return GetLastError();
+    commands_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    watching_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    // A synchronization (auto-reset) waitable timer: the worker's only clock.
+    timer_ = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
+    if (stop_ == nullptr || commands_ == nullptr || watching_ == nullptr || timer_ == nullptr ||
+        log_.PendingEvent() == nullptr || queue_.ReadyEvent() == nullptr) {
+        const DWORD error = GetLastError();
+        Stop();
+        return error != ERROR_SUCCESS ? error : ERROR_INVALID_HANDLE;
     }
-    // _beginthreadex rather than CreateThread: it is the documented way to
-    // start a thread that uses the C runtime (see docs/DECISIONS.md).
+    if (options_.throttle) {
+        SetEfficiencyMode(true);
+    }
+    if (const unsigned long error = watcher_.Start(); error != ERROR_SUCCESS) {
+        Stop();
+        return error;
+    }
+
+    // The first command the worker runs: apply settings, open the folders.
+    Post([this, initial = settings]() {
+        ApplyAllSettings(initial);
+        std::wstring message = L"watching ";
+        AppendDecimal(message, static_cast<std::uint64_t>(watcher_.ActiveWatches()));
+        message += L" folder(s): startup_us=";
+        AppendDecimal(message, MicrosecondsSinceProcessStart());
+        log_.Write(LogLevel::Info, kTag, message);
+        SetEvent(watching_);
+    });
+
     const std::uintptr_t handle =
         _beginthreadex(nullptr, 0, &Engine::ThreadMain, this, 0, &threadId_);
     if (handle == 0) {
         const DWORD error = GetLastError();
-        CloseHandle(stop_);
-        stop_ = nullptr;
+        Stop();
         return error != ERROR_SUCCESS ? error : ERROR_NOT_ENOUGH_MEMORY;
     }
     thread_ = reinterpret_cast<HANDLE>(handle);
@@ -38,28 +103,66 @@ unsigned long Engine::Start() {
 }
 
 void Engine::Stop(unsigned long timeoutMs) {
+    bool clean = true;
     if (thread_ != nullptr) {
         SetEvent(stop_);
-        if (WaitForSingleObject(thread_, timeoutMs) != WAIT_OBJECT_0) {
-            // The worker is stuck (for example in a slow disk write). Leave its
-            // handles open: closing an object another thread is waiting on is
-            // undefined, and the process is about to exit anyway.
-            log_.Write(LogLevel::Warn, L"engine", L"worker thread did not stop in time");
-            thread_ = nullptr;
-            stop_ = nullptr;
-            threadId_ = 0;
-            log_.Flush();
-            return;
+        if (WaitForSingleObject(thread_, timeoutMs) == WAIT_OBJECT_0) {
+            CloseHandle(thread_);
+        } else {
+            clean = false;
+            log_.Write(LogLevel::Warn, kTag, L"worker thread did not stop in time");
         }
-        CloseHandle(thread_);
         thread_ = nullptr;
         threadId_ = 0;
     }
-    if (stop_ != nullptr) {
-        CloseHandle(stop_);
-        stop_ = nullptr;
+    if (clean) {
+        watcher_.Stop();
+        for (HANDLE* h : {&stop_, &commands_, &watching_, &timer_}) {
+            if (*h != nullptr) {
+                CloseHandle(*h);
+                *h = nullptr;
+            }
+        }
     }
     log_.Flush();
+}
+
+void Engine::ApplySettings(const Settings& settings) {
+    Post([this, copy = settings]() { ApplyAllSettings(copy); });
+}
+
+void Engine::RetryUnavailableFolders() {
+    Post([this]() { RetryDueFolders(true); });
+}
+
+bool Engine::WaitUntilWatching(unsigned long timeoutMs) const {
+    return watching_ != nullptr && WaitForSingleObject(watching_, timeoutMs) == WAIT_OBJECT_0;
+}
+
+std::vector<FolderStatus> Engine::Folders() const {
+    AcquireSRWLockShared(&statusLock_);
+    std::vector<FolderStatus> copy = folderStatus_;
+    ReleaseSRWLockShared(&statusLock_);
+    return copy;
+}
+
+void Engine::SetEfficiencyMode(bool enabled) {
+    // EcoQoS (Windows 11; accepted and ignored by older Windows 10 builds):
+    // the scheduler may run Tidy on efficiency cores at low clock speed.
+    PROCESS_POWER_THROTTLING_STATE state{};
+    state.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    state.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    state.StateMask = enabled ? PROCESS_POWER_THROTTLING_EXECUTION_SPEED : 0;
+    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state));
+}
+
+void Engine::Post(std::function<void()> command) {
+    AcquireSRWLockExclusive(&commandLock_);
+    pendingCommands_.push_back(std::move(command));
+    ReleaseSRWLockExclusive(&commandLock_);
+    if (commands_ != nullptr) {
+        SetEvent(commands_);
+    }
 }
 
 unsigned __stdcall Engine::ThreadMain(void* self) {
@@ -68,38 +171,342 @@ unsigned __stdcall Engine::ThreadMain(void* self) {
 }
 
 void Engine::Run() noexcept {
-    // Shows up as the thread name in Process Explorer and debuggers.
     SetThreadDescription(GetCurrentThread(), L"tidy-worker");
-
-    // Background mode lowers this thread's resource scheduling priorities
-    // (very low I/O priority, low memory priority), so organizing files does
-    // not compete with foreground work. Only a thread can apply it to itself.
-    if (!SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN)) {
-        std::wstring message = L"could not enter background mode, error ";
-        AppendDecimal(message, GetLastError());
-        log_.Write(LogLevel::Warn, L"engine", message);
+    if (options_.throttle) {
+        // Very low I/O priority and low memory priority for all file work.
+        // Only a thread can put itself into background mode.
+        if (!SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN)) {
+            log_.Write(LogLevel::Warn, kTag,
+                       WithError(L"could not enter background mode", GetLastError()));
+        }
     }
-    log_.Write(LogLevel::Debug, L"engine", L"worker thread started");
+    log_.Write(LogLevel::Debug, kTag, L"worker thread started");
 
-    const HANDLE waits[] = {stop_, log_.PendingEvent()};
+    const HANDLE waits[] = {stop_, commands_, queue_.ReadyEvent(), timer_, log_.PendingEvent()};
+    constexpr DWORD kWaitCount = static_cast<DWORD>(sizeof(waits) / sizeof(waits[0]));
     for (;;) {
-        // Blocks with zero CPU until Stop() or a queued log line wakes it.
-        // With bWaitAll = FALSE the lowest signaled index wins, so a stop
-        // request is never starved by log traffic.
-        const DWORD result = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
-        if (result == WAIT_OBJECT_0 + 1) {
+        ArmTimer();
+        // The worker's only blocking point. Lower indexes win when several
+        // objects are signaled, so stop and commands come first.
+        const DWORD result = WaitForMultipleObjects(kWaitCount, waits, FALSE, INFINITE);
+        if (result == WAIT_OBJECT_0) {
+            break;
+        }
+        switch (result) {
+        case WAIT_OBJECT_0 + 1:
+            RunCommands();
+            break;
+        case WAIT_OBJECT_0 + 2:
+            DrainEvents();
+            break;
+        case WAIT_OBJECT_0 + 3:
+            timerDeadlineMs_ = 0; // fired: force ArmTimer to program the next deadline
+            break;
+        case WAIT_OBJECT_0 + 4:
+            break; // log lines; flushed below
+        default:
+            log_.Write(LogLevel::Error, kTag, WithError(L"worker wait failed", GetLastError()));
             log_.Flush();
+            return;
+        }
+        RetryDueFolders(false);
+        ProcessDue();
+        log_.Flush();
+    }
+    log_.Write(LogLevel::Debug, kTag, L"worker thread stopping");
+    log_.Flush();
+}
+
+void Engine::RunCommands() {
+    std::vector<std::function<void()>> commands;
+    AcquireSRWLockExclusive(&commandLock_);
+    commands.swap(pendingCommands_);
+    ReleaseSRWLockExclusive(&commandLock_);
+    for (auto& command : commands) {
+        command();
+    }
+}
+
+void Engine::ArmTimer() {
+    std::uint64_t deadline = pending_.NextDueMs();
+    for (const FolderState& folder : folders_) {
+        if (!folder.available) {
+            deadline = std::min(deadline, folder.retryAtMs);
+        }
+    }
+    deadline = std::min(deadline, NextPipelineDeadlineMs());
+    if (deadline == timerDeadlineMs_) {
+        return;
+    }
+    timerDeadlineMs_ = deadline;
+    if (deadline == PendingSet::kNever) {
+        CancelWaitableTimer(timer_); // nothing scheduled: sleep until an event arrives
+        return;
+    }
+    const std::uint64_t now = NowMs();
+    LARGE_INTEGER due{};
+    // Negative = relative time in 100 ns units.
+    due.QuadPart = deadline > now ? -static_cast<LONGLONG>((deadline - now) * 10000) : -1;
+    SetWaitableTimer(timer_, &due, 0, nullptr, nullptr, FALSE);
+}
+
+std::uint64_t Engine::NowMs() const {
+    const std::uint64_t ticks = Qpc();
+    return (ticks / qpcFrequency_) * 1000 + (ticks % qpcFrequency_) * 1000 / qpcFrequency_;
+}
+
+void Engine::Notify() {
+    if (options_.observer != nullptr) {
+        options_.observer->OnEngineChanged();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Folders
+// ---------------------------------------------------------------------------
+
+void Engine::ApplyFolders(const std::vector<WatchedFolder>& wanted) {
+    std::vector<FolderState> next;
+    std::vector<bool> kept(folders_.size(), false);
+    std::vector<std::size_t> fresh;
+    for (const WatchedFolder& folder : wanted) {
+        if (!folder.enabled) {
             continue;
         }
-        if (result != WAIT_OBJECT_0) {
-            std::wstring message = L"worker wait failed, error ";
-            AppendDecimal(message, GetLastError());
-            log_.Write(LogLevel::Error, L"engine", message);
+        const std::wstring path = NormalizeFolderPath(folder.path);
+        if (path.empty()) {
+            log_.Write(LogLevel::Warn, kTag, L"ignoring invalid watched folder: " + folder.path);
+            continue;
         }
-        break;
+        const bool duplicate = std::any_of(next.begin(), next.end(), [&](const FolderState& f) {
+            return EqualsIgnoreCase(f.path, path);
+        });
+        if (duplicate) {
+            continue;
+        }
+        bool reused = false;
+        for (std::size_t i = 0; i < folders_.size(); ++i) {
+            if (!kept[i] && EqualsIgnoreCase(folders_[i].path, path) &&
+                folders_[i].config.recursive == folder.recursive) {
+                kept[i] = true;
+                FolderState state = std::move(folders_[i]);
+                state.config = folder;
+                next.push_back(std::move(state));
+                reused = true;
+                break;
+            }
+        }
+        if (!reused) {
+            FolderState state;
+            state.id = nextFolderId_++;
+            state.config = folder;
+            state.path = path;
+            fresh.push_back(next.size());
+            next.push_back(std::move(state));
+        }
     }
-    log_.Write(LogLevel::Debug, L"engine", L"worker thread stopping");
-    log_.Flush();
+    for (std::size_t i = 0; i < folders_.size(); ++i) {
+        if (!kept[i]) {
+            if (folders_[i].available) {
+                watcher_.Remove(folders_[i].id);
+            }
+            pending_.RemoveFolder(folders_[i].id);
+            log_.Write(LogLevel::Info, kTag, L"stopped watching " + folders_[i].path);
+        }
+    }
+    folders_ = std::move(next);
+    for (const std::size_t index : fresh) {
+        OpenFolder(folders_[index]);
+    }
+    PublishFolders();
+}
+
+void Engine::OpenFolder(FolderState& folder) {
+    unsigned long serial = 0;
+    const unsigned long error =
+        watcher_.Add(WatchSpec{folder.id, folder.path, folder.config.recursive}, &serial);
+    if (error != ERROR_SUCCESS) {
+        MarkUnavailable(folder, error, false);
+        return;
+    }
+    const std::uint64_t since = folder.unavailableSince;
+    folder.available = true;
+    folder.error = 0;
+    folder.volumeSerial = serial;
+    folder.armedFileTime = NowFileTime();
+    folder.retryAtMs = PendingSet::kNever;
+    folder.unavailableSince = 0;
+    log_.Write(LogLevel::Info, kTag,
+               std::wstring(L"watching ") + folder.path +
+                   (folder.config.recursive ? L" (with subfolders)" : L""));
+    if (since != 0) {
+        // FR-W6: the folder is back; pick up what arrived while it was away.
+        Rescan(folder, since);
+    }
+    PublishFolders();
+    Notify();
+}
+
+void Engine::MarkUnavailable(FolderState& folder, unsigned long error, bool stopWatch) {
+    if (stopWatch && folder.available) {
+        watcher_.Remove(folder.id);
+    }
+    folder.available = false;
+    folder.error = error;
+    if (folder.unavailableSince == 0) {
+        folder.unavailableSince = NowFileTime();
+    }
+    // Retried on a long timer (never a tight loop) or when a volume arrives.
+    folder.retryAtMs = NowMs() + options_.retryIntervalMs;
+    pending_.RemoveFolder(folder.id);
+    log_.Write(LogLevel::Warn, kTag,
+               WithError(L"folder unavailable, will retry: " + folder.path, error));
+    PublishFolders();
+    Notify();
+}
+
+void Engine::RetryDueFolders(bool force) {
+    const std::uint64_t now = NowMs();
+    for (FolderState& folder : folders_) {
+        if (!folder.available && (force || folder.retryAtMs <= now)) {
+            OpenFolder(folder);
+        }
+    }
+}
+
+void Engine::Rescan(const FolderState& folder, std::uint64_t sinceFileTime) {
+    // Only files created or changed since `since` (minus a 2 s margin): a
+    // rescan must never organize files that were already there before
+    // (FR-D4 makes that an explicit user action).
+    constexpr std::uint64_t kMargin = 2ull * 10000000ull;
+    const std::uint64_t threshold = sinceFileTime > kMargin ? sinceFileTime - kMargin : 0;
+    const std::uint64_t qpc = Qpc();
+    std::uint64_t count = 0;
+    const std::uint32_t id = folder.id;
+    const unsigned long error =
+        ForEachFile(folder.path, folder.config.recursive, [&](const ScannedFile& file) {
+            if (std::max(file.creationTime, file.lastWriteTime) >= threshold) {
+                OnCandidate(file.path, id, qpc);
+                ++count;
+            }
+            return true;
+        });
+    std::wstring message = L"rescanned " + folder.path + L": ";
+    AppendDecimal(message, count);
+    message += L" candidate(s)";
+    log_.Write(error == ERROR_SUCCESS ? LogLevel::Info : LogLevel::Warn, kTag,
+               error == ERROR_SUCCESS ? message : WithError(message, error));
+}
+
+Engine::FolderState* Engine::FindFolder(std::uint32_t id) {
+    for (FolderState& folder : folders_) {
+        if (folder.id == id) {
+            return &folder;
+        }
+    }
+    return nullptr;
+}
+
+void Engine::PublishFolders() {
+    std::vector<FolderStatus> status;
+    status.reserve(folders_.size());
+    for (const FolderState& folder : folders_) {
+        status.push_back(FolderStatus{folder.id, folder.path, folder.config.recursive,
+                                      folder.available, folder.error});
+    }
+    AcquireSRWLockExclusive(&statusLock_);
+    folderStatus_.swap(status);
+    ReleaseSRWLockExclusive(&statusLock_);
+}
+
+// ---------------------------------------------------------------------------
+// Events
+// ---------------------------------------------------------------------------
+
+void Engine::DrainEvents() {
+    ++batch_;
+    touched_.clear();
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> failed;
+    queue_.Drain([&](const RawEvent& event) {
+        switch (event.kind) {
+        case EventKind::Candidate:
+            OnCandidate(event.path, event.folderId, event.qpcTicks);
+            break;
+        case EventKind::Overflow:
+            if (FolderState* folder = FindFolder(event.folderId); folder && folder->available) {
+                log_.Write(LogLevel::Warn, kTag,
+                           L"change buffer overflowed, rescanning " + folder->path);
+                Rescan(*folder, folder->armedFileTime);
+            }
+            break;
+        case EventKind::FolderFailed:
+            failed.emplace_back(event.folderId, event.detail);
+            break;
+        }
+    });
+    // Size and time at the latest event: the first of the two checks FR-S3
+    // asks for. One metadata query per touched path per batch, not per event.
+    for (PendingFile* file : touched_) {
+        WIN32_FILE_ATTRIBUTE_DATA data{};
+        const std::wstring extended = ToExtendedPath(file->path);
+        file->hasSnapshot =
+            GetFileAttributesExW(extended.c_str(), GetFileExInfoStandard, &data) != FALSE;
+        if (file->hasSnapshot) {
+            file->size = FileTimeToU64(data.nFileSizeLow, data.nFileSizeHigh);
+            file->lastWrite = FileTimeToU64(data.ftLastWriteTime.dwLowDateTime,
+                                            data.ftLastWriteTime.dwHighDateTime);
+        }
+    }
+    touched_.clear();
+    for (const auto& [id, error] : failed) {
+        if (FolderState* folder = FindFolder(id); folder && folder->available) {
+            MarkUnavailable(*folder, error, false); // the watcher already ended this watch
+        }
+    }
+}
+
+void Engine::OnCandidate(std::wstring_view path, std::uint32_t folderId, std::uint64_t qpc) {
+    FolderState* folder = FindFolder(folderId);
+    if (folder == nullptr || !folder->available) {
+        return;
+    }
+    const std::wstring_view name = FileNameOf(path);
+    if (IsTemporaryName(name) || (settings_.skipShortcuts && IsShortcutName(name)) ||
+        exclusions_.Excludes(path, name) || IgnoreCandidate(path)) {
+        return;
+    }
+    PendingFile& file = pending_.Touch(path, folderId, NowMs(), settings_.quietPeriodMs, qpc);
+    if (file.batch != batch_) {
+        file.batch = batch_;
+        touched_.push_back(&file);
+    }
+}
+
+void Engine::ProcessDue() {
+    due_.clear();
+    pending_.TakeDue(NowMs() + 1, due_);
+    for (PendingFile& file : due_) {
+        if (WaitForSingleObject(stop_, 0) == WAIT_OBJECT_0) {
+            return; // shutting down; the rest is dropped (nothing was touched yet)
+        }
+        ProcessReady(file);
+    }
+    due_.clear();
+}
+
+void Engine::ProcessReady(PendingFile& file) {
+    if (options_.readyHook) {
+        ReadyFile ready;
+        ready.path = file.path;
+        ready.folderId = file.folderId;
+        ready.events = file.events;
+        ready.firstEventQpc = file.firstEventQpc;
+        ready.lastEventQpc = file.lastEventQpc;
+        ready.readyQpc = Qpc();
+        options_.readyHook(ready);
+        return;
+    }
+    ProcessFile(file);
 }
 
 } // namespace tidy

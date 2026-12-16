@@ -112,8 +112,10 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int) {
     OpenLog(options);
     tidy::Logger& log = tidy::AppLog();
 
+    // M3 loads config.json here; until then nothing is watched.
+    tidy::Settings settings;
     tidy::Engine engine(log);
-    if (const unsigned long error = engine.Start(); error != ERROR_SUCCESS) {
+    if (const unsigned long error = engine.Start(settings); error != ERROR_SUCCESS) {
         std::wstring message = L"could not start the worker thread, error ";
         tidy::AppendDecimal(message, error);
         tidy::LogError(kTag, message);

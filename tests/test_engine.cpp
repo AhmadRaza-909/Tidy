@@ -35,7 +35,7 @@ TIDY_TEST(Engine_WorkerFlushesQueuedLinesWithoutBeingAsked) {
     Logger log;
     REQUIRE(log.Open(path) == ERROR_SUCCESS);
     Engine engine(log);
-    REQUIRE(engine.Start() == ERROR_SUCCESS);
+    REQUIRE(engine.Start(tidy::Settings{}) == ERROR_SUCCESS);
     CHECK(engine.Running());
 
     log.Write(LogLevel::Info, L"t", L"written by the worker");
@@ -50,7 +50,7 @@ TIDY_TEST(Engine_StopFlushesEverything) {
     Logger log;
     REQUIRE(log.Open(path) == ERROR_SUCCESS);
     Engine engine(log);
-    REQUIRE(engine.Start() == ERROR_SUCCESS);
+    REQUIRE(engine.Start(tidy::Settings{}) == ERROR_SUCCESS);
     for (int i = 0; i < 100; ++i) {
         log.Write(LogLevel::Info, L"t", L"burst");
     }
@@ -66,7 +66,7 @@ TIDY_TEST(Engine_WorkerThreadIsNamedForDiagnostics) {
     REQUIRE(log.Open(temp.File(L"tidy.log")) == ERROR_SUCCESS);
     log.SetMinLevel(LogLevel::Debug);
     Engine engine(log);
-    REQUIRE(engine.Start() == ERROR_SUCCESS);
+    REQUIRE(engine.Start(tidy::Settings{}) == ERROR_SUCCESS);
     // The worker names itself before logging "worker thread started".
     CHECK(WaitForFileToContain(temp.File(L"tidy.log"), "worker thread started", 2000));
 

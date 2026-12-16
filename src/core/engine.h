@@ -1,39 +1,171 @@
-// The engine's worker thread (SPEC.md section 3).
+// The engine (SPEC.md section 3): owns the watcher thread and the worker
+// thread and everything that runs on them.
 //
-// In M0 the worker only drains the log queue. M1 and M2 add the debounce
-// timer, stability checks, rule matching and moves to the same wait loop, so
-// Tidy never runs more than its three threads (UI, watcher, worker).
+//   watcher thread  ReadDirectoryChangesW completions -> EventQueue
+//   worker thread   EventQueue -> PendingSet (debounce, waitable timer)
+//                   -> ready file -> pipeline (stability, rules, move, history)
+//
+// The UI talks to the engine only through this class. Public methods are
+// thread-safe: commands are queued and run on the worker between files,
+// never in the middle of a move; queries return snapshots.
 #pragma once
 
+#include "core/event_queue.h"
+#include "core/filters.h"
 #include "core/log.h"
+#include "core/pending.h"
+#include "core/settings.h"
+#include "core/watcher.h"
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
 
 namespace tidy {
 
+// Called by the engine on its worker thread whenever status, folders or
+// history changed. Implementations must be cheap and thread-safe (the UI
+// posts itself a window message).
+class EngineObserver {
+  public:
+    virtual ~EngineObserver() = default;
+    virtual void OnEngineChanged() = 0;
+};
+
+// A file whose quiet period has passed (M1 harness and tests).
+struct ReadyFile {
+    std::wstring path;
+    std::uint32_t folderId = 0;
+    std::uint32_t events = 0;
+    std::uint64_t firstEventQpc = 0;
+    std::uint64_t lastEventQpc = 0;
+    std::uint64_t readyQpc = 0;
+};
+
+struct EngineOptions {
+    std::wstring dataDir; // history.jsonl and stats.json live here; empty: in memory only
+    unsigned long watchBufferBytes = Watcher::kDefaultBufferBytes;
+    // If set, ready files are handed to this hook instead of the move
+    // pipeline (console harness, watcher tests). Runs on the worker thread.
+    std::function<void(const ReadyFile&)> readyHook;
+    EngineObserver* observer = nullptr;
+    bool throttle = true;                  // EcoQoS + background mode (M6 benchmark can disable)
+    std::uint32_t retryIntervalMs = 60000; // FR-W6: unavailable folders are retried this often
+};
+
+struct FolderStatus {
+    std::uint32_t id = 0;
+    std::wstring path;
+    bool recursive = false;
+    bool available = false;
+    unsigned long error = 0; // why it is unavailable
+};
+
 class Engine {
   public:
-    explicit Engine(Logger& log);
+    explicit Engine(Logger& log, EngineOptions options = {});
     ~Engine();
     Engine(const Engine&) = delete;
     Engine& operator=(const Engine&) = delete;
 
-    // Starts the worker thread. Returns ERROR_SUCCESS or a Win32 error code.
-    unsigned long Start();
-
-    // Asks the worker to finish, waits up to `timeoutMs` for it, then flushes
-    // the log from the calling thread. Safe to call more than once.
+    // Starts the watcher and worker threads and applies `settings`.
+    unsigned long Start(const Settings& settings);
+    // Asks the worker to finish (an in-flight move completes or is
+    // cancelled safely), joins both threads and flushes the log.
     void Stop(unsigned long timeoutMs = 5000);
-
     bool Running() const { return thread_ != nullptr; }
+
+    // Hot reload (SPEC.md section 7): applied between files.
+    void ApplySettings(const Settings& settings);
+    // FR-W6: retry unavailable folders now (a volume arrived).
+    void RetryUnavailableFolders();
+
+    // Blocks until the initial folders have been opened (or timeout).
+    bool WaitUntilWatching(unsigned long timeoutMs) const;
+    std::vector<FolderStatus> Folders() const;
+
+    // Process-wide EcoQoS (execution speed throttling) on or off; the UI
+    // turns it off while one of its windows is open.
+    void SetEfficiencyMode(bool enabled);
+
     unsigned long WorkerThreadId() const { return threadId_; }
+    unsigned long WatcherThreadId() const { return watcher_.ThreadId(); }
+    std::uint64_t EventsDropped() const { return queue_.DroppedEvents(); }
 
   private:
+    struct FolderState {
+        std::uint32_t id = 0;
+        WatchedFolder config;
+        std::wstring path; // normalized
+        bool available = false;
+        unsigned long error = 0;
+        unsigned long volumeSerial = 0;
+        std::uint64_t armedFileTime = 0;    // when the current watch started
+        std::uint64_t unavailableSince = 0; // FILETIME; 0 while available
+        std::uint64_t retryAtMs = PendingSet::kNever;
+    };
+
     static unsigned __stdcall ThreadMain(void* self);
     void Run() noexcept;
+    void Post(std::function<void()> command);
+    void RunCommands();
+    void ArmTimer();
+
+    // Folders (engine.cpp)
+    void ApplyFolders(const std::vector<WatchedFolder>& folders);
+    void OpenFolder(FolderState& folder);
+    void MarkUnavailable(FolderState& folder, unsigned long error, bool stopWatch);
+    void RetryDueFolders(bool force);
+    void Rescan(const FolderState& folder, std::uint64_t sinceFileTime);
+    FolderState* FindFolder(std::uint32_t id);
+    void PublishFolders();
+
+    // Events (engine.cpp)
+    void DrainEvents();
+    void OnCandidate(std::wstring_view path, std::uint32_t folderId, std::uint64_t qpc);
+    void ProcessDue();
+    void ProcessReady(PendingFile& file);
+
+    // Pipeline (engine_pipeline.cpp)
+    void ApplyAllSettings(const Settings& settings);
+    bool IgnoreCandidate(std::wstring_view path);
+    std::uint64_t NextPipelineDeadlineMs() const;
+    void ProcessFile(PendingFile& file);
+
+    void Notify();
+    std::uint64_t NowMs() const;
 
     Logger& log_;
-    HANDLE stop_ = nullptr; // manual-reset: stays signaled once Stop() is called
+    EngineOptions options_;
+    EventQueue queue_;
+    Watcher watcher_;
+
     HANDLE thread_ = nullptr;
     unsigned threadId_ = 0;
+    HANDLE stop_ = nullptr;     // manual reset
+    HANDLE commands_ = nullptr; // auto reset
+    HANDLE timer_ = nullptr;    // waitable timer: next debounce deadline or folder retry
+    HANDLE watching_ = nullptr; // manual reset: initial folders opened
+
+    SRWLOCK commandLock_ = SRWLOCK_INIT;
+    std::vector<std::function<void()>> pendingCommands_; // guarded by commandLock_
+
+    mutable SRWLOCK statusLock_ = SRWLOCK_INIT;
+    std::vector<FolderStatus> folderStatus_; // guarded by statusLock_
+
+    // Worker thread only:
+    Settings settings_;
+    Exclusions exclusions_;
+    std::vector<FolderState> folders_;
+    std::uint32_t nextFolderId_ = 1;
+    PendingSet pending_;
+    std::vector<PendingFile*> touched_; // entries touched by the current drain
+    std::uint32_t batch_ = 0;
+    std::vector<PendingFile> due_;
+    std::uint64_t timerDeadlineMs_ = PendingSet::kNever;
+    std::uint64_t qpcFrequency_ = 1;
 };
 
 } // namespace tidy
