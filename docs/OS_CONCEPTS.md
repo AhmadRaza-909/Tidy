@@ -191,6 +191,49 @@ a dispatcher object like an event (section 2). The worker waits on it together w
 everything else in one `WaitForMultipleObjects` call, so there are no sleep loops and no
 extra thread.
 
+## 11. File sharing and locking: "is the download finished?" (M2)
+
+Windows does not have advisory locks for whole files. Instead, every `CreateFileW` states
+which access it wants (read, write, delete) and which access it **shares** with others.
+The I/O manager checks each new open against every existing open of the same file. An
+open is refused with `ERROR_SHARING_VIOLATION` if its access is not shared by an existing
+handle, or if an existing handle's access is not allowed by the new open's share mode.
+(Byte-range locks with `LockFileEx` also exist; they are a separate mechanism.)
+
+Tidy turns this into a completeness test (`src/core/stability.cpp`). It opens the file
+with `GENERIC_READ` and share mode **0**, which shares nothing. The open succeeds only if
+no other handle has read, write or delete access. A browser still writing the download,
+a copy still in progress, or an antivirus scanner reading it all hold such handles, so
+the open fails and Tidy retries with exponential backoff (1.5 s, 3 s, 6 s, ... 60 s).
+Handles opened only for attributes, such as Explorer reading the file size, do not count,
+so they do not block Tidy.
+
+The size/time comparison catches writers that open and close the file repeatedly: between
+two bursts the file is momentarily unlocked, but its size has changed since the last event.
+
+## 12. Moving a file: rename vs copy (M2)
+
+On NTFS, a file's data lives in clusters described by its Master File Table record, and
+a folder is an index of names pointing to MFT records. **Moving within a volume** only
+removes the name from one index and adds it to another. It is one metadata transaction,
+logged by the NTFS journal, and takes the same few microseconds for a 1 KB or a 100 GB
+file. The file keeps its ID, security descriptor, alternate data streams and timestamps.
+
+**Moving to another volume** cannot work like that, because MFT records are per volume.
+`MoveFileWithProgressW` with `MOVEFILE_COPY_ALLOWED` creates a new file on the target,
+copies every stream (including `Zone.Identifier`), attributes and timestamps, and then
+deletes the source. Its cost grows with the file size. Tidy adds three safety points:
+- `MOVEFILE_WRITE_THROUGH` makes the copy reach the disk before the source is deleted.
+- The progress routine checks the size of the main data stream before the API deletes the
+  source, and cancels on a mismatch (FR-M4).
+- The routine also cancels when Tidy shuts down. A cancelled copy removes the partial
+  target and keeps the source intact.
+
+Both kinds of move are **create-if-absent**: without `MOVEFILE_REPLACE_EXISTING`, the call
+fails if the target name exists. Tidy never passes that flag for user files, so "never
+overwrite" is enforced by the file system itself rather than by a check that could race
+with another program (DECISIONS.md D-034).
+
 ## 8. Process startup and memory accounting (M0)
 
 When `CreateProcess` runs, the kernel creates the process object and stamps its

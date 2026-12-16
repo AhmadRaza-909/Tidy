@@ -19,6 +19,23 @@ section 10) must come from a real Windows 10/11 PC; see "How to measure" below.
 | Handles | constant | 123 at start and end of idle window | CI, M0 | constant |
 | Threads | UI + watcher + worker | 2 after settling (UI + worker) | CI, M0 | on budget |
 
+## M2 engine (CI)
+
+Run `49909658185`, commit `e8bac41`, Release, 2026-12-16, from `tidy_tests` output.
+
+| Check | Result |
+|---|---|
+| Rule matching, default rule set | 0.25 µs per file (target: well under 1 ms) |
+| 1,000 files created and organized (quiet period 500 ms) | all 1,000 moved, 0 failed; 2,620 ms from first file created to last file moved |
+| Cross-volume move, 3 MB (C: temp to D:) | 4.9 ms (Debug 5.4 ms) |
+| Browser rename (`.crdownload` to final name), Firefox placeholder + `.part`, file held open, name conflict, destination inside the watched folder | all pass (moved only when complete; nothing overwritten; moved exactly once) |
+| `tidy.exe` size | 392,704 bytes (383.5 KB; `std::wregex` for regex rules accounts for most of the growth) |
+| `tidy.exe` idle 60 s | 3 threads, handles 138 / 138, private working set 1,028 KB, startup 21.1 ms |
+
+The burst test's process CPU figure (2.4 s) includes the test thread that creates the 1,000
+files, so it is not Tidy's own cost. The SPEC.md section 8 burst budget is measured
+against the real `tidy.exe` in M6 (`tools/bench_burst.ps1`).
+
 ## M1 watcher (CI)
 
 Run `49907416568`, commit `8755984`, Release, 2026-12-16. From `tidy_tests` output and

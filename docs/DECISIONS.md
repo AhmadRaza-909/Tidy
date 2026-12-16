@@ -120,3 +120,45 @@ Format: **D-NNN Title** (milestone), then decision, reason, and consequences.
 
 ### D-026 Deleted watched folder reports ERROR_ACCESS_DENIED (M1)
 - **Observation:** When the watched folder is deleted, the pending read completes with error 5 (`ERROR_ACCESS_DENIED`, from `STATUS_DELETE_PENDING`). The watch handle is closed *before* the failure is reported, because a deleted folder disappears only when its last handle closes; otherwise re-creating it immediately would fail.
+
+## M2 Engine
+
+### D-027 The two stability checks are "at the last event" and "after the quiet period" (M2)
+- **Decision:** FR-S3's two size/time checks are taken (1) when the worker drains the event batch that last touched the file, and (2) when the quiet period has passed, together with the exclusive open. A difference means the file changed without an event; Tidy waits another quiet period.
+- **Reason:** SPEC.md section 8 budgets "quiet period + ≤ 50 ms" from event to move. A second check a fixed delay after the first would add that delay to every file. The quiet period already separates the two checks.
+
+### D-028 Exclusive open uses GENERIC_READ with share mode 0 (M2)
+- **Decision:** `CreateFileW(path, GENERIC_READ, 0, ..., OPEN_EXISTING)`; the handle is closed before the move.
+- **Reason:** With share mode 0 the open fails if *any* existing handle has read, write or delete access, so a browser or antivirus that still has the file open is detected. Handles opened only for attributes (Explorer thumbnails) do not block it. The handle must be closed before `MoveFileExW`, which needs its own `DELETE` access; the window between close and move is microseconds, and a writer re-opening in it would make the move fail (and be retried on the next event), never corrupt data.
+
+### D-029 Firefox placeholders: a partial-download sibling means "in use" (M2)
+- **Decision:** A file is not ready while `<name>.part`, `.crdownload`, `.partial` or `.download` exists next to it.
+- **Reason:** Firefox creates an empty file under the final name when a download starts and writes the data to `<name>.part`, then replaces the placeholder at the end. Without this check Tidy would move the empty placeholder after 1.5 s. Tested in `EngineMove_FirefoxPlaceholderWaitsForThePartFile`.
+
+### D-030 Rules without conditions are refused (M2)
+- **Decision:** A rule must have at least one condition (extension, pattern, regex, size, age or domain), a destination, and min ≤ max size; otherwise it is disabled and listed as a problem.
+- **Reason:** A rule with no conditions would move every file from the watched folders. Refusing it is the safe interpretation of FR-R2.
+
+### D-031 Template dates come from the file's last-write time (M2)
+- **Decision:** `{yyyy}`, `{MM}`, `{dd}` use the file's last-write time in local time, not the time of the move.
+- **Reason:** For newly downloaded files the two are the same. For "Organize existing files" (FR-D4) the file's own date is what users expect (`Screenshots\2025-11` for a screenshot taken in November).
+
+### D-032 Duplicate handling: keep (default), rename, skip (M2)
+- **Decision:** FR-M2's three options. **keep** does not compare and gives a conflicting name a number. **rename** compares, and moves identical content as `name (duplicate).ext`. **skip** compares, and leaves identical content where it is. Comparison is byte by byte, and only runs when the existing file has the same name and size.
+- **Reason:** A hash of both files costs the same full read as a direct comparison, can collide, and cannot stop early. Byte comparison gives the same answer exactly and stops at the first difference.
+
+### D-033 Cross-volume moves always use MoveFileWithProgressW (M2)
+- **Decision:** Every move to another volume goes through `MoveFileWithProgressW(MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH)` with a progress routine, not only files above 64 MB.
+- **Reason:** The routine is called once per copied chunk, so its cost is negligible for small files. In exchange, every cross-volume move can be cancelled on shutdown, and every one is verified: when stream 1 (the main data stream) is complete, its size must equal the size seen by the stability check, or the routine cancels before the API deletes the source (FR-M4). `WRITE_THROUGH` makes the API flush the copy before deleting the source. After the move, the destination size is checked again and a mismatch is logged as an error. The 64 MB threshold in SPEC.md is therefore not needed as a setting.
+
+### D-034 Never overwrite: enforced by the file system (M2)
+- **Decision:** No move or rename in Tidy passes `MOVEFILE_REPLACE_EXISTING` (the only exception is Tidy's own log and, in M3, its own config/history files). Conflict names are pre-checked with `GetFileAttributesW`, but the real guard is that the move fails with `ERROR_ALREADY_EXISTS` if another program creates the name in between; Tidy then tries the next number.
+- **Reason:** A check-then-act sequence alone has a race. Relying on the file system's atomic "create only if absent" semantics removes it.
+
+### D-035 Gone file + missing folder = folder unavailable (M2)
+- **Decision:** If a due file has disappeared and its watched folder no longer exists at its path, the folder is marked unavailable and retried later.
+- **Reason:** A *renamed* watched folder keeps delivering events (the handle follows the folder), but every path built from the old name is wrong. This detects it without an extra system call per event.
+
+### D-036 Same-volume detection by volume path (M2)
+- **Decision:** `SameVolume` compares `GetVolumePathNameW` of the source and of the nearest existing ancestor of the destination. A move that still fails with `ERROR_NOT_SAME_DEVICE` falls back to the cross-volume path.
+- **Reason:** Volume mount points make "same drive letter" wrong (`C:\Mount\Disk2` is another volume). The volume serial number from the stability check is a cheaper comparison but serials can collide between volumes; the path comparison is exact and runs once per move.

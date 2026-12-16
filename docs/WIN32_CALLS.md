@@ -78,6 +78,31 @@ folders, **[win]** window manager and messages.
 | `FindFirstFileExW(FindExInfoBasic, FIND_FIRST_EX_LARGE_FETCH)`, `FindNextFileW`, `FindClose` | `scan.cpp` | Rescans after an overflow or when a folder returns. Basic info skips the 8.3 name; large fetch asks for bigger batches. Reparse points are never followed. | [fs] directory enumeration |
 | `GetProcessTimes` | `Engine::Start` command | "watching ... startup_us=" log line: time from process creation to watching. | [proc] |
 
+### Stability check (`stability.cpp`, M2)
+
+| Call | Why | Concept |
+|---|---|---|
+| `GetFileAttributesExW` | Attributes (skip directories, reparse points, hidden, system), size and last-write time without opening the file. | [fs] metadata |
+| `CreateFileW(path, GENERIC_READ, 0 /* share mode */, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT)` | Exclusive open: fails with `ERROR_SHARING_VIOLATION` while another process has the file open for reading, writing or deleting. This is how Tidy knows a download or copy is still running (FR-S3). | [fs] share modes as a locking protocol |
+| `GetFileInformationByHandle` | Size and time from the open handle (second check), plus volume serial and the file ID (stable across renames; used for undo in M3). | [fs] file identity |
+| `GetFileAttributesW(path + ".part")` ... | Detects partial-download siblings (Firefox placeholder, D-029). | [fs] |
+
+### Moving (`mover.cpp`, `destination.cpp`, M2)
+
+| Call | Why | Concept |
+|---|---|---|
+| `CreateDirectoryW` (recursive, `\\?\` paths) | Creates destination folders on demand (FR-R4). `SHCreateDirectoryExW` is limited to `MAX_PATH`, so Tidy walks the path itself. | [fs] |
+| `GetVolumePathNameW` | Volume containing a path, mount-point aware: decides rename vs copy (FR-M1). | [fs] volumes and mount points |
+| `MoveFileExW(src, dst, 0)` | Same volume: a rename. Only directory entries change, the data is not touched, so the time does not depend on file size. Without `MOVEFILE_REPLACE_EXISTING` an existing target makes it fail: never overwrite (FR-M2). | [fs] rename is a metadata operation, atomic create-if-absent |
+| `MoveFileWithProgressW(src, dst, CopyProgress, ctx, MOVEFILE_COPY_ALLOWED \| MOVEFILE_WRITE_THROUGH)` | Other volume: the system copies all streams (data, `Zone.Identifier`, attributes, timestamps), flushes, then deletes the source. The progress routine verifies the size of stream 1 and can return `PROGRESS_CANCEL` (shutdown, size mismatch), which deletes the partial copy and keeps the source (FR-M4). | [fs] copy + delete across volumes, alternate data streams |
+| `CreateFileW(FILE_FLAG_SEQUENTIAL_SCAN)`, `ReadFile`, `GetFileSizeEx` | Byte-wise duplicate comparison; the sequential hint lets the cache manager read ahead. | [io] cache read-ahead |
+| `ExpandEnvironmentStringsW` | `%USERPROFILE%` and other variables in destination templates (FR-R3). | [proc] environment block |
+| `GetFullPathNameW` | Normalizes user-entered folders (`.`, `..`, `/`). | [fs] Win32 path normalization |
+| `SystemTimeToTzSpecificLocalTime` | `{yyyy}-{MM}` in local time from the file's UTC time stamp. | [proc] time zones |
+| `GetVolumeInformationW` | Read-only volume check for FR-D6 warnings. | [fs] volume flags |
+| `SHGetKnownFolderPath(FOLDERID_Downloads ... FOLDERID_Music, KF_FLAG_DONT_VERIFY)` | Known folders including OneDrive/Group Policy redirection (FR-D1); `FOLDERID_Windows`, `ProgramFiles*`, `ProgramData` for the protected-location list. | [shell] known folders |
+| `LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE / LOWERCASE)` | Language-independent case mapping for extensions and globs. | [unicode] |
+
 ## tidy.exe (UI and startup)
 
 ### Single instance (`single_instance.cpp`)
