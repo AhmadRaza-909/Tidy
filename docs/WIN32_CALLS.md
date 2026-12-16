@@ -122,6 +122,18 @@ folders, **[win]** window manager and messages.
 | `CreateFileW(path, FILE_READ_ATTRIBUTES, all sharing)` + `GetFileInformationByHandle` | (volume serial, file ID) of a restored file: identifies the file itself, independent of its name (D-042). | [fs] file IDs / MFT reference numbers |
 | `CreateFileW("<file>:Zone.Identifier", GENERIC_READ)`, `ReadFile` | Opens the `Zone.Identifier` alternate data stream that the Attachment Manager writes on downloads (FR-Z1). | [fs] NTFS alternate data streams |
 
+### Cleanup (`cleanup.cpp`, M5)
+
+| Call | Why | Concept |
+|---|---|---|
+| `CoInitializeEx(COINIT_APARTMENTTHREADED)` / `CoUninitialize` (worker, for the duration of a run) | `IFileOperation` is an apartment-threaded COM object. | [shell] COM apartments |
+| `SHCreateItemFromParsingName` | Turns a path into an `IShellItem` for the shell's file operations. | [shell] shell namespace |
+| `CoCreateInstance(CLSID_FileOperation)`, `SetOperationFlags(FOF_NO_UI \| FOF_ALLOWUNDO \| FOFX_RECYCLEONDELETE)`, `DeleteItem`, `PerformOperations` | Sends a file to the Recycle Bin without UI. | [shell] [fs] the Recycle Bin is a per-volume hidden folder (`$Recycle.Bin`) |
+| `IFileOperation::Advise` + `IFileOperationProgressSink::PreDeleteItem / PostDeleteItem` | Refuses any item that would be destroyed instead of recycled; confirms recycling (D-055). | [shell] |
+| `GetTempPathW`, `GetLongPathNameW` | Identifies the user's temp folder, the only place permanent deletion is allowed. | [fs] 8.3 vs long names |
+| `DeleteFileW` | Permanent deletion, temp folder only, after the user opted in. | [fs] |
+| `GetLastInputInfo` (UI, passed to the engine) | "At idle": the daily cleanup waits until the user has not used keyboard or mouse for 2 minutes. | [win] session input state |
+
 ## tidy.exe (UI and startup)
 
 ### UI windows (`popup.cpp`, `settings_window.cpp`, `wizard.cpp`, `plan_dialog.cpp`, M4)

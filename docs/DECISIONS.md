@@ -238,3 +238,25 @@ Format: **D-NNN Title** (milestone), then decision, reason, and consequences.
 ### D-054 One language for now (M4)
 - **Decision:** The General tab has a language selector with English only. All strings, including dialog texts, are in `resources.rc`; a translation adds a `LANGUAGE` block, not code.
 - **Reason:** SPEC.md 5.3 lists "language/units"; shipping a second language is out of scope for the lab, but the structure is ready. Sizes are shown in KB/MB/GB with 1024 steps, as Explorer does.
+
+## M5 Extras and hardening
+
+### D-055 Cleanup: one IFileOperation per file, recycle-only progress sink (M5)
+- **Decision:** Each file is sent to the Recycle Bin with its own `IFileOperation` (`FOF_NO_UI | FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE`). A progress sink returns an error from `PreDeleteItem` when the flags lack `TSF_DELETE_RECYCLE_IF_POSSIBLE`, i.e. when the shell would destroy the file instead (no Recycle Bin on that drive, file larger than the bin). `PostDeleteItem` confirms recycling only when a new Recycle Bin item was created.
+- **Reason:** FR-C2 "never deletes permanently". Refusing an item in `PreDeleteItem` cancels the rest of the same operation, so batching would let one unrecyclable file stop the whole run; per-file operations cost a little time on a background thread once a day.
+
+### D-056 Cleanup runs only after a confirmed preview, at idle, and arms no timer otherwise (M5)
+- **Decision:** A task runs unattended only if it is enabled *and* its preview was confirmed (`previewConfirmed`); changing its folder, pattern, age, recursion or the permanent option clears the confirmation. The daily run waits until the user has been idle for 2 minutes (`GetLastInputInfo`, supplied by the UI so `tidy_core` stays free of user32), otherwise it looks again in 10 minutes. The cleanup timer is armed only while such a task exists; with no task (the default) an idle Tidy has no timer. Files changed since the preview, or in use (exclusive open fails), are skipped.
+- **Reason:** FR-C3 (preview before the first run, once a day at idle, also on start, skip files in use) without adding wake-ups for users who never enable cleanup.
+
+### D-057 Permanent deletion is honoured only for the temp folder itself (M5)
+- **Decision:** `deletePermanently` takes effect only if the task's expanded folder is the user's temporary folder (`GetTempPathW`, compared also by long name because %TEMP% often uses the 8.3 form). Subfolders of %TEMP% and any other folder are always recycled. The UI asks for confirmation when the option is turned on. Permanent removals are logged in history as "deleted", not undoable (FR-C4).
+- **Reason:** FR-C2 allows the exception "for %TEMP%" only; interpreting it narrowly is the safe choice.
+
+### D-058 Learning suggestions count each file once (M5)
+- **Decision:** An unmatched file increments its extension's counter only the first time its (volume, file ID) is seen in a session; counters persist in `stats.json` (atomic save at the end of each batch). A suggestion appears when a counter reaches `suggestionThreshold` (default 5), the extension is not covered by any rule, and it has not been dismissed. "Create rule" adds `"<EXT> files" -> {Downloads}\<EXT> files`; "Don't ask again" stores the extension in `dismissedSuggestions`.
+- **Reason:** FR-D5. A file that stays in Downloads and is edited would otherwise count again on every save.
+
+### D-059 Known limitation: safe removal of a drive with a watched folder (M5)
+- **Decision:** Tidy reacts to removed and returning volumes (the watch fails and is retried on `DBT_DEVICEARRIVAL` or every 60 s), but it does not register for `DBT_DEVTYP_HANDLE` query-remove notifications.
+- **Reason:** Those notifications require a window handle per directory handle, which would pull user32 into `tidy_core` or add plumbing between the threads. Consequence: "Safely remove hardware" may report the drive as in use while Tidy watches a folder on it; pausing Tidy or unchecking the folder releases it. Recorded for the report.

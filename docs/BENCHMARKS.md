@@ -19,6 +19,18 @@ section 10) must come from a real Windows 10/11 PC; see "How to measure" below.
 | Handles | constant | 123 at start and end of idle window | CI, M0 | constant |
 | Threads | UI + watcher + worker | 2 after settling (UI + worker) | CI, M0 | on budget |
 
+## M5 extras (CI)
+
+Run `49920943051`, commit `5095701`, Release, 2026-12-16.
+
+| Check | Result |
+|---|---|
+| Cleanup of 4 old files, one held open, one changed after the preview | 2 sent to the Recycle Bin, 2 skipped, 0 deleted permanently |
+| Zone.Identifier rule (`github.com`) and `{domain}` token | downloaded file moved to `out\github.com\`, file without a stream left alone |
+| Edge cases (SPEC.md 9): Unicode, `CON.txt`, `aux.txt`, watched folder deeper than 300 characters, files vanishing before their quiet period, symbolic link, renamed watched folder, `C:\Windows` as watched folder | all pass |
+| Unit + engine tests | 152 run, 0 failed |
+| `tidy.exe` size | 724,992 bytes (708.0 KB) |
+
 ## M4 UI (CI)
 
 Run `49918964830`, commit `1fdaa38`, Release, 2026-12-16, from `tests/integration/ui_smoke.ps1`
