@@ -1,0 +1,157 @@
+// tidy_bench_move: SPEC.md section 10, benchmark 4 (development tool, not shipped).
+//
+// Moves files of several sizes with Tidy's own mover (MoveFileSafely):
+//   same volume   rename (MoveFileExW)            -> time independent of size
+//   other volume  copy + delete (MoveFileWithProgressW) -> time grows with size
+// and prints one JSON line per size with median times.
+//
+//   tidy_bench_move <dir-on-volume-A> <dir-on-volume-B> [--sizes 1,100,1024] [--runs 3]
+
+#include "core/mover.h"
+#include "core/path.h"
+#include "core/win.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace {
+
+std::wstring Join(const std::wstring& dir, const std::wstring& name) {
+    std::wstring path = dir;
+    if (!path.empty() && path.back() != L'\\') {
+        path.push_back(L'\\');
+    }
+    return path + name;
+}
+
+bool CreateTestFile(const std::wstring& path, std::uint64_t megabytes) {
+    const HANDLE file = CreateFileW(tidy::ToExtendedPath(path).c_str(), GENERIC_WRITE, 0, nullptr,
+                                    CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    constexpr DWORD kChunk = 1024 * 1024;
+    auto buffer = std::make_unique<char[]>(kChunk);
+    for (DWORD i = 0; i < kChunk; ++i) {
+        buffer[i] = static_cast<char>(i * 31); // not all zeros: no sparse shortcuts
+    }
+    bool ok = true;
+    for (std::uint64_t i = 0; i < megabytes && ok; ++i) {
+        DWORD written = 0;
+        ok = WriteFile(file, buffer.get(), kChunk, &written, nullptr) && written == kChunk;
+    }
+    FlushFileBuffers(file); // the source is on disk before timing starts
+    CloseHandle(file);
+    return ok;
+}
+
+double MedianMs(std::vector<std::uint64_t> us) {
+    if (us.empty()) {
+        return 0;
+    }
+    std::sort(us.begin(), us.end());
+    return static_cast<double>(us[us.size() / 2]) / 1000.0;
+}
+
+// Moves `from` into `dir` and returns the elapsed time, or 0 on failure.
+std::uint64_t TimedMove(const std::wstring& from, const std::wstring& dir, std::uint64_t size,
+                        bool& crossVolume, std::wstring& landed) {
+    tidy::MoveRequest request;
+    request.source = from;
+    request.destinationDir = dir;
+    request.name.assign(tidy::FileNameOf(from));
+    request.expectedSize = size;
+    const tidy::MoveResult result = tidy::MoveFileSafely(request);
+    if (result.outcome != tidy::MoveOutcome::Moved) {
+        std::fwprintf(stderr, L"move failed: error %lu\n", result.error);
+        return 0;
+    }
+    crossVolume = result.crossVolume;
+    landed = result.finalPath;
+    return result.elapsedUs;
+}
+
+} // namespace
+
+int wmain(int argc, wchar_t** argv) {
+    if (argc < 3) {
+        std::fwprintf(stderr,
+                      L"usage: tidy_bench_move <dirA> <dirB> [--sizes 1,100,1024] [--runs 3]\n");
+        return 2;
+    }
+    const std::wstring dirA = tidy::NormalizeFolderPath(argv[1]);
+    const std::wstring dirB = tidy::NormalizeFolderPath(argv[2]);
+    std::vector<std::uint64_t> sizes = {1, 100, 1024};
+    int runs = 3;
+    for (int i = 3; i + 1 < argc; ++i) {
+        const std::wstring_view arg = argv[i];
+        if (arg == L"--sizes") {
+            sizes.clear();
+            std::wstring list = argv[++i];
+            std::size_t start = 0;
+            while (start < list.size()) {
+                std::size_t comma = list.find(L',', start);
+                if (comma == std::wstring::npos) {
+                    comma = list.size();
+                }
+                sizes.push_back(
+                    static_cast<std::uint64_t>(_wtoi64(list.substr(start, comma - start).c_str())));
+                start = comma + 1;
+            }
+        } else if (arg == L"--runs") {
+            runs = std::max(1, _wtoi(argv[++i]));
+        }
+    }
+    const std::wstring sameA = Join(dirA, L"tidy-bench-same");
+    const std::wstring other = Join(dirB, L"tidy-bench-other");
+    tidy::CreateDirectoryTree(sameA);
+    tidy::CreateDirectoryTree(other);
+
+    for (const std::uint64_t mb : sizes) {
+        const std::wstring source = Join(dirA, L"tidy-bench-" + std::to_wstring(mb) + L"MB.bin");
+        if (!CreateTestFile(source, mb)) {
+            std::fwprintf(stderr, L"cannot create %llu MB test file\n",
+                          static_cast<unsigned long long>(mb));
+            return 1;
+        }
+        const std::uint64_t bytes = mb * 1024 * 1024;
+        std::vector<std::uint64_t> same;
+        std::vector<std::uint64_t> cross;
+        bool sameWasCross = false;
+        bool crossWasCross = false;
+        std::wstring current = source;
+        for (int r = 0; r < runs; ++r) {
+            std::wstring landed;
+            // Rename within volume A and back.
+            const std::uint64_t t1 = TimedMove(current, sameA, bytes, sameWasCross, landed);
+            same.push_back(t1);
+            current = landed;
+            TimedMove(current, dirA, bytes, sameWasCross, landed);
+            current = landed;
+            // Copy + delete to volume B and back.
+            const std::uint64_t t2 = TimedMove(current, other, bytes, crossWasCross, landed);
+            cross.push_back(t2);
+            current = landed;
+            bool ignored = false;
+            TimedMove(current, dirA, bytes, ignored, landed);
+            current = landed;
+        }
+        DeleteFileW(tidy::ToExtendedPath(current).c_str());
+        const double crossMs = MedianMs(cross);
+        std::fwprintf(
+            stdout,
+            L"{\"size_mb\":%llu,\"runs\":%d,\"same_volume_ms\":%.3f,\"same_was_rename\":%ls,"
+            L"\"cross_volume_ms\":%.1f,\"cross_was_copy\":%ls,\"cross_mb_per_s\":%.0f}\n",
+            static_cast<unsigned long long>(mb), runs, MedianMs(same),
+            sameWasCross ? L"false" : L"true", crossMs, crossWasCross ? L"true" : L"false",
+            crossMs > 0 ? static_cast<double>(mb) * 1000.0 / crossMs : 0.0);
+        std::fflush(stdout);
+    }
+    RemoveDirectoryW(tidy::ToExtendedPath(sameA).c_str());
+    RemoveDirectoryW(tidy::ToExtendedPath(other).c_str());
+    return 0;
+}

@@ -12,3 +12,6 @@ CMakeUserPresets.json
 # Local test and benchmark output
 /tools/results/
 *.log
+
+# Python bytecode from tools/baselines
+__pycache__/

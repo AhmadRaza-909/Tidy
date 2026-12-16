@@ -1,0 +1,116 @@
+<#
+.SYNOPSIS
+    SPEC.md section 8/10: burst of 1,000 files and event-to-move latency (p50/p95/p99)
+    with the real tidy.exe.
+
+.DESCRIPTION
+    Runs tidy.exe --portable --headless with a rule that moves *.txt from <sandbox>\in
+    to <sandbox>\out and the default 1.5 s quiet period. Creates -Files small files as
+    fast as possible, waits until all are moved, then reads:
+      - event_to_move_ms from each "moved" log line (last event -> move done),
+      - Tidy's CPU time during the burst (vs wall time, one core),
+      - peak private bytes and private working set growth.
+
+    -IntervalMs > 0 creates the files one at a time with that gap instead, so each
+    file's latency shows Tidy's own overhead rather than its place in a queue.
+#>
+param(
+    [Parameter(Mandatory = $true)][string]$Exe,
+    [int]$Files = 1000,
+    [int]$QuietMs = 1500,
+    [int]$IntervalMs = 0
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+Import-Module (Join-Path $PSScriptRoot 'TidyTest.psm1') -Force
+
+function Percentile([double[]]$Values, [double]$P) {
+    if ($Values.Count -eq 0) { return 0 }
+    $sorted = $Values | Sort-Object
+    $index = [Math]::Min($sorted.Count - 1, [int][Math]::Floor($P * ($sorted.Count - 1) + 0.5))
+    return $sorted[$index]
+}
+
+function Get-PrivateWorkingSetKB([int]$ProcessId) {
+    $perf = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess=$ProcessId"
+    return [int64]($perf.WorkingSetPrivate / 1KB)
+}
+
+$sandbox = New-TidySandbox -Exe $Exe
+$process = $null
+try {
+    $in = Join-Path $sandbox.Dir 'in'
+    $out = Join-Path $sandbox.Dir 'out'
+    New-Item -ItemType Directory -Path $in | Out-Null
+    $config = @{
+        version = 1; setupComplete = $true; quietPeriodMs = $QuietMs; cleanup = @()
+        folders = @(@{ path = $in; enabled = $true })
+        rules = @(@{ name = 'Text'; extensions = @('txt'); destination = $out })
+    } | ConvertTo-Json -Depth 5
+    [System.IO.File]::WriteAllText((Join-Path $sandbox.Dir 'config.json'), $config, (New-Object System.Text.UTF8Encoding($false)))
+
+    $process = Start-Tidy -Exe $sandbox.Exe -Arguments @('--portable', '--headless')
+    $null = Wait-TidyLog -Path $sandbox.Log -Text 'watching 1 folder(s)' -TimeoutSec 15
+    Start-Sleep -Seconds 3
+    $process.Refresh()
+    $baselineWs = Get-PrivateWorkingSetKB $process.Id
+    $baselinePrivate = $process.PrivateMemorySize64
+    $cpu0 = $process.TotalProcessorTime
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+
+    for ($i = 0; $i -lt $Files; $i++) {
+        [System.IO.File]::WriteAllText((Join-Path $in ("burst-{0:D5}.txt" -f $i)), 'burst')
+        if ($IntervalMs -gt 0) { Start-Sleep -Milliseconds $IntervalMs }
+    }
+    $created = $clock.Elapsed.TotalMilliseconds
+
+    $peakPrivate = $baselinePrivate
+    $peakWs = $baselineWs
+    $deadline = [DateTime]::UtcNow.AddSeconds(120 + $Files * $IntervalMs / 1000)
+    $moved = 0
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $process.Refresh()
+        $peakPrivate = [Math]::Max($peakPrivate, $process.PrivateMemorySize64)
+        $moved = @([System.IO.Directory]::GetFiles($out)).Count
+        if ($moved -ge $Files) { break }
+        Start-Sleep -Milliseconds 100
+    }
+    $wallMs = $clock.Elapsed.TotalMilliseconds
+    $process.Refresh()
+    $cpuMs = ($process.TotalProcessorTime - $cpu0).TotalMilliseconds
+    $peakWs = [Math]::Max($peakWs, (Get-PrivateWorkingSetKB $process.Id))
+
+    Start-Sleep -Milliseconds 500
+    $latencies = @()
+    foreach ($line in ((Read-SharedText -Path $sandbox.Log) -split "`r?`n")) {
+        if ($line -match 'event_to_move_ms=(\d+)') { $latencies += [double]$Matches[1] }
+    }
+    $remaining = @([System.IO.Directory]::GetFiles($in)).Count
+
+    $activeMs = [Math]::Max(1.0, $wallMs - $QuietMs)  # Tidy has nothing to do during the quiet period
+    $rows = [ordered]@{
+        'Files created / moved / left in source' = "$Files / $moved / $remaining"
+        'Creation took' = '{0:N0} ms' -f $created
+        'First file created to last file moved' = '{0:N0} ms (includes the {1} ms quiet period)' -f $wallMs, $QuietMs
+        'event_to_move p50 / p95 / p99' = '{0} / {1} / {2} ms (quiet period {3} ms)' -f (Percentile $latencies 0.5), (Percentile $latencies 0.95), (Percentile $latencies 0.99), $QuietMs
+        'Overhead beyond the quiet period, p50 / p99' = '{0} / {1} ms (target <= 50 ms)' -f ((Percentile $latencies 0.5) - $QuietMs), ((Percentile $latencies 0.99) - $QuietMs)
+        'Tidy CPU time during the burst' = '{0:N0} ms' -f $cpuMs
+        'Tidy CPU, one core, over the whole burst' = '{0:N1} %' -f (100.0 * $cpuMs / $wallMs)
+        'Tidy CPU, one core, while it had work (wall minus quiet period)' = '{0:N1} % (target < 15 %)' -f (100.0 * $cpuMs / $activeMs)
+        'Private bytes growth (peak)' = '{0:N0} KB (target <= 10 MB)' -f (($peakPrivate - $baselinePrivate) / 1KB)
+        'Private working set before / after' = '{0:N0} KB / {1:N0} KB' -f $baselineWs, $peakWs
+    }
+    $lines = @('| Metric | Value |', '|---|---|')
+    foreach ($k in $rows.Keys) { $lines += "| $k | $($rows[$k]) |" }
+    $table = $lines -join "`n"
+    Write-Host $table
+    $title = "Burst of $Files files"
+    if ($IntervalMs -gt 0) { $title = "$Files files, one every $IntervalMs ms" }
+    Write-Host "## $title"
+    if ($env:GITHUB_STEP_SUMMARY) { Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### $title`n`n$table`n" }
+    Stop-Tidy -Process $process -TimeoutSec 20
+} finally {
+    if ($null -ne $process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }
+    Remove-TidySandbox -Sandbox $sandbox
+}

@@ -129,6 +129,11 @@ target_link_options(tidy PRIVATE /MANIFEST:NO)
 add_executable(tidy_watch tools/watch_console.cpp)
 target_link_libraries(tidy_watch PRIVATE tidy_options tidy_core)
 
+# tidy_bench_move: same-volume rename vs cross-volume copy with Tidy's mover
+# (SPEC.md section 10, benchmark 4).
+add_executable(tidy_bench_move tools/bench_move.cpp)
+target_link_libraries(tidy_bench_move PRIVATE tidy_options tidy_core)
+
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
