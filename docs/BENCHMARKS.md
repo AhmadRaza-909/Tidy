@@ -19,6 +19,22 @@ section 10) must come from a real Windows 10/11 PC; see "How to measure" below.
 | Handles | constant | 123 at start and end of idle window | CI, M0 | constant |
 | Threads | UI + watcher + worker | 2 after settling (UI + worker) | CI, M0 | on budget |
 
+## M4 UI (CI)
+
+Run `49918964830`, commit `1fdaa38`, Release, 2026-12-16, from `tests/integration/ui_smoke.ps1`
+and `tools/measure_idle.ps1 -Seconds 60`.
+
+| Check | Result | Target |
+|---|---|---|
+| Private working set, idle (no window) | 1,284 KB | ≤ 8 MB |
+| Private working set, settings window open | 1,720 KB | ≤ 25 MB |
+| Private working set after closing settings (trimmed) | 404 KB | back to baseline |
+| First run without config | wizard "Set up Tidy" appears; config waits for setup; exiting with the wizard open ends the process with code 0 | |
+| Relaunch while running | running instance shows its popup (1 popup window visible) | FR-U4 |
+| Idle 60 s, window hidden | 0 cycles on `tidy-worker` and `tidy-watcher`; 3 threads; handles 152 / 152 | 0.0 % CPU |
+| Startup to tray ready | 27.2 ms | ≤ 100 ms |
+| `tidy.exe` size | 704,512 bytes (688.0 KB) | ≤ 1 MB |
+
 ## M3 data (CI)
 
 Run `49913094088`, commit `2c89481`, Release, 2026-12-16.

@@ -200,3 +200,41 @@ Format: **D-NNN Title** (milestone), then decision, reason, and consequences.
 ### D-045 Zone.Identifier: referrer first for {domain} (M3/M5)
 - **Decision:** Rule domain conditions match either the `ReferrerUrl` or the `HostUrl` domain (suffix match: `github.com` matches `gist.github.com`). The `{domain}` token uses the referrer if present, otherwise the host.
 - **Reason:** Downloads are often served from CDNs (`objects.githubusercontent.com`) while the user was on `github.com`; the referrer is what people mean by "files from GitHub".
+
+## M4 UI
+
+### D-046 Light theme with a dark title bar when Windows is dark (M4, SPEC.md 14 Q2)
+- **Decision:** v1 ships the standard (light) common controls. When Windows apps use the dark theme (`AppsUseLightTheme = 0`), Tidy's windows get a dark title bar through the documented `DwmSetWindowAttribute(DWMWA_USE_IMMERSIVE_DARK_MODE)`.
+- **Reason:** SPEC.md 5.4 asks for system theme "where practical (best-effort)". Dark mode for Win32 common controls (list views, property sheets) relies on undocumented uxtheme entry points that change between Windows builds; that risk is not worth it for a tool whose windows are open for seconds. This answers SPEC.md section 14 question 2 without blocking the work.
+
+### D-047 Every window is a dialog template (M4)
+- **Decision:** Popup, settings pages, rule editor, wizard pages and the dry-run list are `DIALOGEX` resources; settings is a modeless property sheet, the wizard an Aero wizard (`PSH_AEROWIZARD`).
+- **Reason:** Templates give keyboard navigation (Tab, mnemonics, Enter/Esc), screen-reader names from the label preceding each control, automatic per-monitor DPI scaling for `PerMonitorV2` processes, and keep every string in resources for localization (SPEC.md 5.4). A property sheet provides OK/Cancel/Apply and tab switching for free.
+
+### D-048 Settings edit a draft; one save per OK/Apply (M4)
+- **Decision:** The sheet works on a copy of the settings. Each page writes its controls into the draft on `PSN_APPLY`; the first page to apply posts one `kMsgSaveSettings` to the controller, which saves `config.json` atomically and hot-reloads the engine. Cancel discards the draft. Immediate actions (Undo, Clear history, Organize existing files) do not wait for OK.
+- **Reason:** SPEC.md 7 hot reload ("UI saves, then signals the engine"); a sheet with four pages would otherwise write the file four times.
+
+### D-049 The popup is destroyed when it loses focus (M4)
+- **Decision:** `WM_ACTIVATE(WA_INACTIVE)` destroys the popup; every window is created on demand and destroyed when closed. When the last window closes, `SetProcessWorkingSetSize(-1, -1)` trims the working set and EcoQoS is switched back on; while any window is open, EcoQoS is off so the UI responds at full speed.
+- **Reason:** FR-U2 (closes when focus is lost) and FR-U3 (memory returns to baseline). Measured on CI: idle 1,284 KB private working set, settings open 1,720 KB, after closing 404 KB.
+
+### D-050 "Start with Windows" is written only on an explicit change (M4)
+- **Decision:** The Run key is set or removed when the wizard finishes or the checkbox changes, never at startup.
+- **Reason:** A portable copy, a test run or a second user account must not silently register itself; the registry should reflect a user decision.
+
+### D-051 Notifications are coalesced and off by default (M4)
+- **Decision:** Engine changes reach the UI as one posted message at a time (`EngineBridge` sets a flag until the message is handled). "Each move" shows a balloon for the newest move of a batch; "summary" shows one balloon 10 s after the last move of a burst. Balloons use `NIIF_RESPECT_QUIET_TIME | NIIF_NOSOUND`.
+- **Reason:** SPEC.md 5.4 (silent unless the user opts in, never steal focus). A burst of 1,000 moves must not produce 1,000 window messages or balloons.
+
+### D-052 Nested modal loops and exit (M4)
+- **Decision:** `WM_DESTROY` of the hidden window cancels an open wizard, and every modal helper (wizard, dry-run dialog, message boxes) re-posts `WM_QUIT` after it returns if Tidy is exiting.
+- **Reason:** A modal loop's `GetMessage` can consume the `WM_QUIT` posted by `PostQuitMessage`; the main loop would then wait forever. Found by the single-instance integration test (Tidy started without a config, so the wizard was open when the test sent `WM_CLOSE`).
+
+### D-053 Popup position from the shell (M4)
+- **Decision:** `Shell_NotifyIconGetRect` gives the icon's rectangle; `CalculatePopupWindowPosition(TPM_WORKAREA | TPM_VERTICAL)` places the popup next to it, flipping to stay on screen and off the taskbar. With the icon hidden, the popup opens at the corner of the work area under the mouse.
+- **Reason:** Works for any taskbar edge, multiple monitors and DPI, with the same logic Windows uses for menus.
+
+### D-054 One language for now (M4)
+- **Decision:** The General tab has a language selector with English only. All strings, including dialog texts, are in `resources.rc`; a translation adds a `LANGUAGE` block, not code.
+- **Reason:** SPEC.md 5.3 lists "language/units"; shipping a second language is out of scope for the lab, but the structure is ready. Sizes are shown in KB/MB/GB with 1024 steps, as Explorer does.

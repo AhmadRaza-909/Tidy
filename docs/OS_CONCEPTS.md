@@ -271,6 +271,33 @@ SmartScreen and Office Protected View. Tidy reads it with an ordinary
 go to Documents\Dev" (FR-Z1/Z2). It reads the stream lazily, only for files that reach a
 rule with a domain condition.
 
+## 15. Working sets, trimming and why closed windows matter (M4)
+
+A process's **working set** is the set of its virtual pages that are currently mapped to
+physical memory. The memory manager adds pages on demand (page faults) and removes them
+when memory is needed elsewhere or when asked. Removed pages that are still valid go to
+the **standby list**; touching them again is a cheap "soft fault" with no disk I/O.
+
+Opening the settings window loads common-controls code, creates list views, GDI objects
+and heap allocations. When the window is destroyed, the heap memory is freed but its pages
+can stay in the working set. Tidy calls `SetProcessWorkingSetSize(process, -1, -1)` after
+the last window closes. That empties the working set, and only the pages Tidy actually
+touches afterwards come back. Measured on CI: 1,284 KB idle, 1,720 KB with settings open,
+404 KB after closing. The idle number is higher than the post-trim one because startup
+code pages are still resident; the trim shows how little Tidy really needs while waiting.
+
+## 16. Quality of service: EcoQoS and background mode together (M4)
+
+Two independent mechanisms keep Tidy out of the way:
+- **EcoQoS** (`SetProcessInformation(ProcessPowerThrottling, EXECUTION_SPEED)`) tells the
+  Windows 11 scheduler that this process's work is not latency-sensitive. Its threads may
+  run on efficiency cores at a lower clock, which saves energy. Tidy turns it off while one
+  of its windows is open, so the UI stays responsive.
+- **Background mode** (`THREAD_MODE_BACKGROUND_BEGIN`, section 5) lowers the worker
+  thread's I/O and memory priority. Its file moves wait behind the user's foreground I/O.
+
+Benchmark 5 (M6) measures their combined effect on a foreground task.
+
 ## 8. Process startup and memory accounting (M0)
 
 When `CreateProcess` runs, the kernel creates the process object and stamps its

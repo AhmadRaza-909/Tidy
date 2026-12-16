@@ -124,6 +124,31 @@ folders, **[win]** window manager and messages.
 
 ## tidy.exe (UI and startup)
 
+### UI windows (`popup.cpp`, `settings_window.cpp`, `wizard.cpp`, `plan_dialog.cpp`, M4)
+
+| Call | Why | Concept |
+|---|---|---|
+| `CreateDialogParamW`, `DialogBoxParamW`, `PropertySheetW(PSH_MODELESS / PSH_AEROWIZARD)` | Windows from dialog templates; modeless popup and settings, modal rule editor, dry-run list and wizard. | [win] dialog manager, modal loops |
+| `IsDialogMessageW`, `PropSheet_IsDialogMessage`, `PropSheet_GetCurrentPageHwnd` | Keyboard navigation for modeless windows in the main message loop; a modeless sheet is destroyed by its owner once it has no current page. | [win] |
+| `Shell_NotifyIconGetRect`, `CalculatePopupWindowPosition`, `GetMonitorInfoW` | Anchors the popup next to the tray icon inside the work area. | [win] multi-monitor |
+| `Shell_NotifyIconW(NIM_MODIFY, NIF_ICON \| NIF_TIP / NIF_INFO)` | Icon state (active, paused, attention), tooltip and balloons with `NIIF_RESPECT_QUIET_TIME`. | [shell] |
+| `RegisterHotKey(MOD_CONTROL \| MOD_ALT \| MOD_NOREPEAT, 'T')` / `WM_HOTKEY` | Global popup toggle that works with the tray icon hidden (FR-U4). | [win] system-wide input |
+| `WM_DEVICECHANGE` (`DBT_DEVICEARRIVAL`) | Broadcast to all top-level windows when a volume arrives; Tidy retries unavailable folders (FR-W6). | [win] [proc] Plug and Play notifications |
+| `SetProcessWorkingSetSize(GetCurrentProcess(), -1, -1)` | After the last window closes: removes as many pages as possible from the working set; they are soft-faulted back if touched (FR-U3). | [mem] working set trimming |
+| `IFileOpenDialog` (`CoCreateInstance(CLSID_FileOpenDialog)`, `FOS_PICKFOLDERS`), `CoInitializeEx(COINIT_APARTMENTTHREADED)` | Folder picker; COM is initialized on the UI thread only when first needed. | [shell] COM apartments |
+| `SHOpenFolderAndSelectItems`, `ILCreateFromPathW`, `ShellExecuteW` | "Show in folder" and "Open config folder". | [shell] |
+| `DwmSetWindowAttribute(DWMWA_USE_IMMERSIVE_DARK_MODE)`, `RegGetValueW(AppsUseLightTheme)` | Dark title bar when Windows uses the dark app theme (D-046). | [win] Desktop Window Manager |
+| `GetDateFormatEx`, `GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT)` | Activity times in the user's regional format. | [unicode] locales |
+| `MessageBoxW` | Only after a user action (hide tray icon, confirmations, errors), never unsolicited. | [win] |
+
+### Start with Windows and errors (`system.cpp`, M4)
+
+| Call | Why | Concept |
+|---|---|---|
+| `RegCreateKeyExW(HKCU\...\Run)`, `RegSetValueExW`, `RegDeleteValueW`, `RegGetValueW` | Per-user auto-start: Explorer starts every program listed there at sign-in. HKCU needs no administrator rights. | [proc] registry, per-user configuration |
+| `GetModuleFileNameW` | The command line stored in the Run key. | [proc] |
+| `FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM)` | The system's text for an error code, shown in the "details" line below a plain explanation. | [proc] |
+
 ### Single instance (`single_instance.cpp`)
 
 | Call | Why | Concept |
