@@ -54,6 +54,7 @@ function Find-SettingsWindow([System.Diagnostics.Process]$Process, [int]$Timeout
     return [IntPtr]::Zero
 }
 
+$cyclesPerMs = Get-CyclesPerMillisecond   # before Tidy starts, on an idle machine
 $exeItem = Get-Item -LiteralPath $Exe
 $sandbox = New-TidySandbox -Exe $exeItem.FullName -Configured
 $process = $null
@@ -117,7 +118,7 @@ try {
         'Executable size'            = '{0:N0} bytes ({1:N1} KB)' -f $exeItem.Length, ($exeItem.Length / 1KB)
         'Startup to ready'           = $startupText
         'Idle window'                = '{0:N0} s (after {1} s settle)' -f $clock.Elapsed.TotalSeconds, $SettleSeconds
-        'CPU cycles used in window'  = '{0:N0}' -f $cyclesUsed
+        'CPU cycles used in window'  = '{0:N0} (= {1:N3} ms of CPU at {2:N0} cycles/ms; {3:N5} % of one core)' -f $cyclesUsed, ($cyclesUsed / $cyclesPerMs), $cyclesPerMs, (100.0 * $cyclesUsed / $cyclesPerMs / $clock.Elapsed.TotalMilliseconds)
         'CPU time used in window'    = '{0:N1} ms (tick-sampled)' -f $cpuUsed.TotalMilliseconds
         'Average CPU (one core)'     = '{0:N3} %' -f $cpuPercent
         'Private working set'        = $privateWsText

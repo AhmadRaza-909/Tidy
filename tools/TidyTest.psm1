@@ -197,10 +197,33 @@ function Get-TidyThreadCycles {
     return $result
 }
 
+function Get-CyclesPerMillisecond {
+    <#
+    Calibrates the CPU cycle counter: spins this thread for -Milliseconds and divides
+    the cycles it was charged (QueryThreadCycleTime) by the elapsed time. Converts the
+    exact cycle counts of the other helpers into CPU time. Run it on an otherwise idle
+    machine; the median of three short spins is returned.
+    #>
+    param([int]$Milliseconds = 200)
+    $self = [IntPtr](-2)   # GetCurrentThread() pseudo-handle
+    $rates = @()
+    for ($i = 0; $i -lt 3; $i++) {
+        [uint64]$c0 = 0
+        [uint64]$c1 = 0
+        $null = [TidyNative]::QueryThreadCycleTime($self, [ref]$c0)
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($clock.ElapsedMilliseconds -lt $Milliseconds) { }
+        $null = [TidyNative]::QueryThreadCycleTime($self, [ref]$c1)
+        $rates += [double]($c1 - $c0) / $clock.Elapsed.TotalMilliseconds
+    }
+    return ($rates | Sort-Object)[1]
+}
+
 function Assert-True {
     param([Parameter(Mandatory = $true)][bool]$Condition, [Parameter(Mandatory = $true)][string]$Message)
     if (-not $Condition) { throw "ASSERTION FAILED: $Message" }
 }
 
 Export-ModuleMember -Function Test-TidyRunningInSession, New-TidySandbox, Remove-TidySandbox, Start-Tidy,
-    Read-SharedText, Wait-TidyLog, Get-TidyWindow, Stop-Tidy, Get-TidyCycles, Get-TidyThreadCycles, Assert-True
+    Read-SharedText, Wait-TidyLog, Get-TidyWindow, Stop-Tidy, Get-TidyCycles, Get-TidyThreadCycles,
+    Get-CyclesPerMillisecond, Assert-True

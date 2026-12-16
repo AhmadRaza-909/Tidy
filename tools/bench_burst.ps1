@@ -8,7 +8,10 @@
     to <sandbox>\out and the default 1.5 s quiet period. Creates -Files small files as
     fast as possible, waits until all are moved, then reads:
       - event_to_move_ms from each "moved" log line (last event -> move done),
-      - Tidy's CPU time during the burst (vs wall time, one core),
+      - Tidy's CPU time during the burst (vs wall time, one core), from the exact
+        cycle counters converted with a calibration spin; the tick-sampled
+        TotalProcessorTime is shown too and under-counts timer-driven work
+        (docs/OS_CONCEPTS.md section 17),
       - peak private bytes and private working set growth.
 
     -IntervalMs > 0 creates the files one at a time with that gap instead, so each
@@ -37,6 +40,7 @@ function Get-PrivateWorkingSetKB([int]$ProcessId) {
     return [int64]($perf.WorkingSetPrivate / 1KB)
 }
 
+$cyclesPerMs = Get-CyclesPerMillisecond
 $sandbox = New-TidySandbox -Exe $Exe
 $process = $null
 try {
@@ -115,15 +119,17 @@ try {
     }
 
     $activeMs = [Math]::Max(1.0, $wallMs - $QuietMs)  # Tidy has nothing to do during the quiet period
+    $cycleCpuMs = $totalCycles / $cyclesPerMs
     $rows = [ordered]@{
         'Files created / moved / left in source' = "$Files / $moved / $remaining"
         'Creation took' = '{0:N0} ms' -f $created
         'First file created to last file moved' = '{0:N0} ms (includes the {1} ms quiet period)' -f $wallMs, $QuietMs
         'event_to_move p50 / p95 / p99' = '{0} / {1} / {2} ms (quiet period {3} ms)' -f (Percentile $latencies 0.5), (Percentile $latencies 0.95), (Percentile $latencies 0.99), $QuietMs
         'Overhead beyond the quiet period, p50 / p99' = '{0} / {1} ms (target <= 50 ms)' -f ((Percentile $latencies 0.5) - $QuietMs), ((Percentile $latencies 0.99) - $QuietMs)
-        'Tidy CPU time during the burst' = '{0:N0} ms' -f $cpuMs
-        'Tidy CPU, one core, over the whole burst' = '{0:N1} %' -f (100.0 * $cpuMs / $wallMs)
-        'Tidy CPU, one core, while it had work (wall minus quiet period)' = '{0:N1} % (target < 15 %)' -f (100.0 * $cpuMs / $activeMs)
+        'Tidy CPU time during the burst (cycle counters)' = '{0:N0} ms ({1:N0} cycles at {2:N0} cycles/ms)' -f $cycleCpuMs, $totalCycles, $cyclesPerMs
+        'Tidy CPU time, tick-sampled (TotalProcessorTime)' = '{0:N0} ms' -f $cpuMs
+        'Tidy CPU, one core, over the whole burst' = '{0:N1} %' -f (100.0 * $cycleCpuMs / $wallMs)
+        'Tidy CPU, one core, while it had work (wall minus quiet period)' = '{0:N1} % (target < 15 %)' -f (100.0 * $cycleCpuMs / $activeMs)
         'Private bytes growth (peak)' = '{0:N0} KB (target <= 10 MB)' -f (($peakPrivate - $baselinePrivate) / 1KB)
         'Private working set before / after' = '{0:N0} KB / {1:N0} KB' -f $baselineWs, $peakWs
         'Move call (mover only) p50 / p95' = '{0} / {1} ms' -f (Percentile $moveMs 0.5), (Percentile $moveMs 0.95)
