@@ -227,7 +227,14 @@ void History::AppendLocked(const Value& record) {
     // One WriteFile per record with FILE_APPEND_DATA: the line lands at the
     // end of the file as a unit.
     DWORD written = 0;
-    if (WriteFile(file_, line.data(), static_cast<DWORD>(line.size()), &written, nullptr)) {
+    LARGE_INTEGER before{};
+    LARGE_INTEGER after{};
+    QueryPerformanceCounter(&before);
+    const BOOL ok =
+        WriteFile(file_, line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
+    QueryPerformanceCounter(&after);
+    writeTicks_ += static_cast<std::uint64_t>(after.QuadPart - before.QuadPart);
+    if (ok) {
         ++linesInFile_;
         dirty_ = true;
     }
@@ -342,6 +349,13 @@ void History::MarkNotUndoable(std::uint64_t id) {
         AppendLocked(record);
     }
     ReleaseSRWLockExclusive(&lock_);
+}
+
+std::uint64_t History::WriteTicks() const {
+    AcquireSRWLockShared(&lock_);
+    const std::uint64_t ticks = writeTicks_;
+    ReleaseSRWLockShared(&lock_);
+    return ticks;
 }
 
 void History::Sync() {

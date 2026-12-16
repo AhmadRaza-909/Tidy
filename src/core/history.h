@@ -70,6 +70,8 @@ class History {
     std::vector<std::uint64_t> UndoableSince(std::uint64_t fileTime) const; // newest first
     std::size_t MovesSince(std::uint64_t fileTime) const;
     void SetLimit(std::uint32_t limit);
+    // Total time spent inside WriteFile for history lines (QueryPerformanceCounter ticks).
+    std::uint64_t WriteTicks() const;
 
     static std::string FormatTime(std::uint64_t fileTime); // ISO 8601 UTC with ms
     static bool ParseTime(std::wstring_view text, std::uint64_t& fileTime);
@@ -90,6 +92,7 @@ class History {
     std::size_t linesInFile_ = 0;
     HANDLE file_ = INVALID_HANDLE_VALUE;
     bool dirty_ = false;
+    std::uint64_t writeTicks_ = 0; // guarded by lock_
 };
 
 } // namespace tidy

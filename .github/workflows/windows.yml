@@ -128,6 +128,9 @@ jobs:
                   "- OS: $($os.Caption) $($os.Version)`n" +
                   "- TEMP: $env:TEMP; other volume: $env:RUNNER_TEMP`n" +
                   "- Python: $(python --version)`n"
+          $mp = $null
+          try { $mp = Get-MpComputerStatus -ErrorAction Stop } catch { }
+          if ($mp) { $text += "- Microsoft Defender: real-time protection $($mp.RealTimeProtectionEnabled), behavior monitor $($mp.BehaviorMonitorEnabled)`n" }
           Write-Host $text
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $text
           Get-Volume | Where-Object DriveLetter | Format-Table DriveLetter, FileSystem, Size, SizeRemaining
@@ -143,6 +146,10 @@ jobs:
       - name: 2a. Burst of 1,000 files
         if: success() || failure()
         run: ./tools/bench_burst.ps1 -Exe build/release/bin/tidy.exe -Files 1000
+
+      - name: 2c. Burst of 1,000 files with --no-throttle (A/B for background mode)
+        if: success() || failure()
+        run: ./tools/bench_burst.ps1 -Exe build/release/bin/tidy.exe -Files 1000 -TidyArgs --no-throttle
 
       - name: 2b. 1,000 files, one every 20 ms
         if: success() || failure()

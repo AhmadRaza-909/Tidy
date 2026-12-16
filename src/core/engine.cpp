@@ -208,6 +208,8 @@ void Engine::LogSessionSummary() {
     AppendDecimal(message, ms(stageTimes_.log));
     message += L", notify ";
     AppendDecimal(message, ms(stageTimes_.notify));
+    message += L"; history WriteFile ";
+    AppendDecimal(message, history_ ? ms(history_->WriteTicks()) : 0);
     message += L')';
     message += L", flush ";
     AppendDecimal(message, ms(stageTimes_.flush));

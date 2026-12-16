@@ -21,7 +21,8 @@ param(
     [Parameter(Mandatory = $true)][string]$Exe,
     [int]$Files = 1000,
     [int]$QuietMs = 1500,
-    [int]$IntervalMs = 0
+    [int]$IntervalMs = 0,
+    [string[]]$TidyArgs = @()   # extra tidy.exe arguments, e.g. --no-throttle for an A/B run
 )
 
 $ErrorActionPreference = 'Stop'
@@ -54,7 +55,7 @@ try {
     } | ConvertTo-Json -Depth 5
     [System.IO.File]::WriteAllText((Join-Path $sandbox.Dir 'config.json'), $config, (New-Object System.Text.UTF8Encoding($false)))
 
-    $process = Start-Tidy -Exe $sandbox.Exe -Arguments @('--portable', '--headless')
+    $process = Start-Tidy -Exe $sandbox.Exe -Arguments (@('--portable', '--headless') + $TidyArgs)
     $null = Wait-TidyLog -Path $sandbox.Log -Text 'watching 1 folder(s)' -TimeoutSec 15
     Start-Sleep -Seconds 3
     $process.Refresh()
@@ -142,6 +143,7 @@ try {
     Write-Host $table
     $title = "Burst of $Files files"
     if ($IntervalMs -gt 0) { $title = "$Files files, one every $IntervalMs ms" }
+    if ($TidyArgs.Count -gt 0) { $title += " (tidy.exe $($TidyArgs -join ' '))" }
     Write-Host "## $title"
     if ($env:GITHUB_STEP_SUMMARY) { Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### $title`n`n$table`n" }
 } finally {
