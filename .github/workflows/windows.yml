@@ -15,6 +15,7 @@ jobs:
   build:
     name: ${{ matrix.config }}
     # Pinned: windows-latest moved to Visual Studio 2026; SPEC.md fixes VS 2022.
+    # Windows Server 2022 is build 20348, the Windows 10 generation of the kernel.
     runs-on: windows-2022
     strategy:
       fail-fast: false
@@ -40,6 +41,14 @@ jobs:
           path: build/release/bin/tidy.exe
           if-no-files-found: error
 
+      - name: Upload test binaries
+        if: matrix.config == 'Release'
+        uses: actions/upload-artifact@v6
+        with:
+          name: release-bin
+          path: build/release/bin/*.exe
+          if-no-files-found: error
+
       - name: Upload test log on failure
         if: failure()
         uses: actions/upload-artifact@v6
@@ -47,3 +56,111 @@ jobs:
           name: test-log-${{ matrix.config }}
           path: build/*/Testing/Temporary/LastTest*.log
           if-no-files-found: ignore
+
+  # The same Release binaries, unchanged, on Windows Server 2025 (build 26100,
+  # the Windows 11 24H2 generation of the kernel). Only the tests run there: the
+  # image ships Visual Studio 2026, and the shipped exe is built with VS 2022.
+  test-windows-11-kernel:
+    name: Tests on build 26100
+    needs: build
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-bin
+          path: bin
+
+      - name: Unit and integration tests
+        shell: pwsh
+        run: |
+          $os = Get-CimInstance Win32_OperatingSystem
+          Write-Host "OS: $($os.Caption) $($os.Version)"
+          ./bin/tidy_tests.exe
+          if ($LASTEXITCODE -ne 0) { throw "tidy_tests failed with exit code $LASTEXITCODE" }
+          foreach ($test in 'single_instance', 'headless_move', 'ui_smoke') {
+            Write-Host "--- $test"
+            powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "tests/integration/$test.ps1" -Exe bin/tidy.exe
+            if ($LASTEXITCODE -ne 0) { throw "$test failed with exit code $LASTEXITCODE" }
+          }
+          ./tools/measure_idle.ps1 -Exe bin/tidy.exe -Seconds 60
+
+  # SPEC.md section 10 benchmarks. Long (about 40 minutes), so they run only for
+  # commits whose message contains [bench]. Results go to the job summary and log.
+  bench:
+    name: Benchmarks
+    if: contains(github.event.head_commit.message, '[bench]')
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v6
+
+      # Development-only: Python runs the watchdog and polling baselines
+      # (tools/baselines). 3.13 has a precise time.time() on Windows.
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Install the watchdog baseline
+        run: python -m pip install --disable-pip-version-check watchdog
+
+      - name: Build (Release)
+        run: ./build.ps1 -NoTest
+
+      - name: Machine
+        run: |
+          $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+          $os = Get-CimInstance Win32_OperatingSystem
+          $text = "### Machine`n`n" +
+                  "- CPU: $($cpu.Name.Trim()), $($cpu.NumberOfCores) cores / $($cpu.NumberOfLogicalProcessors) logical processors`n" +
+                  ('- RAM: {0:N1} GB' -f ($os.TotalVisibleMemorySize / 1MB)) + "`n" +
+                  "- OS: $($os.Caption) $($os.Version)`n" +
+                  "- TEMP: $env:TEMP; other volume: $env:RUNNER_TEMP`n" +
+                  "- Python: $(python --version)`n"
+          Write-Host $text
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $text
+          Get-Volume | Where-Object DriveLetter | Format-Table DriveLetter, FileSystem, Size, SizeRemaining
+
+      - name: 1a. Idle, window hidden (10 minutes)
+        run: ./tools/measure_idle.ps1 -Exe build/release/bin/tidy.exe -Seconds 600
+
+      - name: 1b. Idle, settings window open (10 minutes)
+        run: ./tools/measure_idle.ps1 -Exe build/release/bin/tidy.exe -Seconds 600 -OpenSettings
+
+      - name: 2a. Burst of 1,000 files
+        run: ./tools/bench_burst.ps1 -Exe build/release/bin/tidy.exe -Files 1000
+
+      - name: 2b. 1,000 files, one every 20 ms
+        run: ./tools/bench_burst.ps1 -Exe build/release/bin/tidy.exe -Files 1000 -IntervalMs 20
+
+      - name: 3. Tidy vs Python watchdog vs 1 s polling
+        run: ./tools/bench_watchers.ps1 -TidyWatch build/release/bin/tidy_watch.exe -Python python
+
+      - name: 4. Same-volume vs cross-volume move
+        run: |
+          $rows = @(& build/release/bin/tidy_bench_move.exe $env:TEMP $env:RUNNER_TEMP --sizes 1,100,1024 --runs 3)
+          if ($LASTEXITCODE -ne 0) { throw "tidy_bench_move failed with exit code $LASTEXITCODE" }
+          $rows | Write-Host
+          $lines = @('| Size | Same volume | Other volume | Other-volume throughput |', '|---|---|---|---|')
+          foreach ($row in $rows) {
+            $r = $row | ConvertFrom-Json
+            $how = if ($r.same_was_rename -and $r.cross_was_copy) { '' } else { ' (unexpected move kind)' }
+            $lines += ('| {0:N0} MB | {1} ms (rename) | {2} ms (copy + delete){4} | {3} MB/s |' -f $r.size_mb, $r.same_volume_ms, $r.cross_volume_ms, $r.cross_mb_per_s, $how)
+          }
+          $table = $lines -join "`n"
+          Write-Host $table
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Move time by size (median of 3)`n`n$table`n"
+
+      - name: 5. Foreground compile while Tidy organizes 1,000 files
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products * -version '[17.0,18.0)' -property installationPath
+          Import-Module (Join-Path $vs 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64 -no_logo' | Out-Null
+          cmake -S . -B build/fg -G Ninja -DCMAKE_BUILD_TYPE=Release -DTIDY_BUILD_TESTS=OFF | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'configuring build/fg failed' }
+          ./tools/bench_foreground.ps1 -Exe build/release/bin/tidy.exe -OtherVolumeDir $env:RUNNER_TEMP -CompileDir build/fg -Files 1000 -FileKB 1024
