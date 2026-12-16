@@ -254,6 +254,12 @@ INT_PTR CALLBACK StartupPage(HWND page, UINT msg, WPARAM, LPARAM lParam) {
 
 } // namespace
 
+void CancelSetupWizard() {
+    if (g_wizard != nullptr) {
+        PropSheet_PressButton(g_wizard, PSBTN_CANCEL);
+    }
+}
+
 bool RunSetupWizard(TrayApp& app, Settings& settings) {
     WizardState state;
     state.app = &app;
