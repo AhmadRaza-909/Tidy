@@ -19,6 +19,19 @@ section 10) must come from a real Windows 10/11 PC; see "How to measure" below.
 | Handles | constant | 123 at start and end of idle window | CI, M0 | constant |
 | Threads | UI + watcher + worker | 2 after settling (UI + worker) | CI, M0 | on budget |
 
+## M3 data (CI)
+
+Run `49913094088`, commit `2c89481`, Release, 2026-12-16.
+
+| Check | Result |
+|---|---|
+| Real `tidy.exe --headless`: browser-style download (`.crdownload`, then rename) | moved after completion; `event_to_move_ms=307` with a 300 ms quiet period (7 ms overhead; target ≤ 50 ms); the move itself 3.0 ms |
+| Startup to watching (process creation to folders armed) | 11.1 ms |
+| Corrupt `config.json` | set aside as `config.json.corrupt-20261216-214917`, defaults used, fresh file written |
+| Unit + engine tests | 135 run, 0 failed (config, history, undo, organize, Zone.Identifier) |
+| `tidy.exe` size | 519,680 bytes (507.5 KB) |
+| `tidy.exe` idle 60 s | private working set 1,200 KB, handles 139 / 139, 3 threads |
+
 ## M2 engine (CI)
 
 Run `49909658185`, commit `e8bac41`, Release, 2026-12-16, from `tidy_tests` output.

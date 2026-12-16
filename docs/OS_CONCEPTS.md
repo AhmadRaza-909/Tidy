@@ -234,6 +234,43 @@ fails if the target name exists. Tidy never passes that flag for user files, so 
 overwrite" is enforced by the file system itself rather than by a check that could race
 with another program (DECISIONS.md D-034).
 
+## 13. Crash-safe persistence (M3)
+
+A file write passes through several layers before it is safe:
+1. `WriteFile` copies the data into the **system file cache**. If Tidy crashes, the data is
+   still written later.
+2. The cache manager's lazy writer flushes dirty pages to the disk a few seconds later.
+   `FlushFileBuffers` forces this flush (and the device's own write cache) for one file.
+3. Only after the flush does the data survive a power loss.
+
+Tidy uses three techniques:
+- **Write to a temporary file, then rename** (config.json, stats.json). The new content is
+  written to `config.json.tmp` and flushed. Then `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING |
+  MOVEFILE_WRITE_THROUGH)` swaps the name. NTFS logs the rename as one metadata transaction,
+  so after any crash the name points to either the complete old file or the complete new
+  one. This is the same idea databases call a commit point.
+- **Append-only journal** (history.jsonl). Records are only ever added at the end
+  (`FILE_APPEND_DATA`). A crash can at worst leave a partial last line, which the loader
+  recognizes as invalid JSON and skips.
+- **Group commit.** Flushing after every record would cost one disk round trip per moved file.
+  Tidy flushes once per batch instead (DECISIONS.md D-040), trading at most one batch of
+  undo records on a power cut for a much faster burst.
+
+## 14. NTFS alternate data streams and the Mark of the Web (M3/M5)
+
+An NTFS file can hold more than one stream of data. The unnamed stream is what programs
+normally read. Named streams are addressed as `file.ext:name` and are invisible to Explorer
+and `dir` (except `dir /r`). They are copied along with the file by `CopyFile`/`MoveFile`
+across NTFS volumes, and lost when copying to FAT32.
+
+When a browser saves a download, it calls the Windows Attachment Manager, which writes a
+`Zone.Identifier` stream: a small INI text with `ZoneId=3` (Internet), the page the user was
+on (`ReferrerUrl`) and the file's address (`HostUrl`). This is the "Mark of the Web" behind
+SmartScreen and Office Protected View. Tidy reads it with an ordinary
+`CreateFileW(L"...\\tool.zip:Zone.Identifier")` to support rules like "files from github.com
+go to Documents\Dev" (FR-Z1/Z2). It reads the stream lazily, only for files that reach a
+rule with a domain condition.
+
 ## 8. Process startup and memory accounting (M0)
 
 When `CreateProcess` runs, the kernel creates the process object and stamps its

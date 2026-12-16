@@ -162,3 +162,41 @@ Format: **D-NNN Title** (milestone), then decision, reason, and consequences.
 ### D-036 Same-volume detection by volume path (M2)
 - **Decision:** `SameVolume` compares `GetVolumePathNameW` of the source and of the nearest existing ancestor of the destination. A move that still fails with `ERROR_NOT_SAME_DEVICE` falls back to the cross-volume path.
 - **Reason:** Volume mount points make "same drive letter" wrong (`C:\Mount\Disk2` is another volume). The volume serial number from the stability check is a cheaper comparison but serials can collide between volumes; the path comparison is exact and runs once per move.
+
+## M3 Data
+
+### D-037 An unreadable config.json is renamed aside, never deleted (M3)
+- **Decision:** If `config.json` is not valid JSON (or not an object), it is renamed to `config.json.corrupt-YYYYMMDD-HHMMSS` (without `REPLACE_EXISTING`), defaults are used, a fresh `config.json` with `setupComplete: false` is written, and a warning is logged and shown.
+- **Reason:** "Config corruption recovers" (M3) without losing what the user had: they can open the set-aside file and copy their rules back. With `setupComplete: false`, a recovered config moves nothing until the user confirms the setup again.
+
+### D-038 Unknown keys are kept at every level (M3)
+- **Decision:** Every object read from config.json (top level, each folder, rule and cleanup task) keeps its unknown keys in an `extra` object, written back after the known keys on save.
+- **Reason:** SPEC.md section 7. A newer Tidy, or a user's own annotations, survive being edited by this version.
+
+### D-039 Config version and migration (M3)
+- **Decision:** `"version": 1` is current. A file without a version is treated as version 0 (the pre-release draft schema with `"watch": [paths]` and `"quietMs"`) and migrated; a higher version is loaded with a warning and its unknown fields preserved.
+- **Reason:** SPEC.md asks for a migration path. Version 0 gives the migration code a real, tested case.
+
+### D-040 History uses group commit (M3)
+- **Decision:** Each history record is one `WriteFile` with `FILE_APPEND_DATA`; `FlushFileBuffers` runs once per batch of moves (end of `ProcessDue`, after organize/undo commands, and at shutdown), not once per record.
+- **Reason:** FR-H4 requires crash-safe, append-only writes. After `WriteFile` returns, a record survives a crash of Tidy (it is in the system cache); `FlushFileBuffers` makes it survive a power loss. A flush per record would cost one disk round trip per file, which multiplies the time of a 1,000-file burst; one flush per batch is the classic database "group commit". **Trade-off:** a power cut during a batch can lose the undo records of that batch (the files are moved but not listed). A torn last line is skipped on load.
+
+### D-041 History compaction at twice the cap (M3)
+- **Decision:** The file is rewritten (atomically, via `.tmp` + replace) when it holds more than `2 × historyLimit + 100` lines, keeping the newest `historyLimit` entries with their undo state folded in.
+- **Reason:** FR-H4 "simple compaction". Rewriting at every append past the cap would be O(n) per move; this threshold makes compaction amortized O(1).
+
+### D-042 Undone files are left alone for the rest of the session (M3)
+- **Decision:** After an undo, the restored file's (volume serial, file ID) pair is remembered; the pipeline skips that file until Tidy restarts. It also goes into the "recently moved" set so the undo move itself does not trigger processing.
+- **Reason:** Without this, undoing a move from Downloads would bring the file back into a watched folder and Tidy would move it again 1.5 s later. The file ID survives renames, so renaming the restored file does not make Tidy pick it up either. After a restart the file is only processed if it changes.
+
+### D-043 "Ask before moving" queues matches in memory (M3)
+- **Decision:** With `askBeforeMoving`, a matched file becomes a pending approval (source, destination, rule) instead of being moved. "Move all" runs them through the same path as "Organize existing files", which re-checks each file for completeness first.
+- **Reason:** One code path for every user-confirmed move. The queue is not persisted: after a restart, the files are still where they were, and their next change (or "Organize existing files") brings them back.
+
+### D-044 Organize existing files re-checks every file (M3)
+- **Decision:** A confirmed plan is executed file by file on the worker with a fresh stability check (exclusive open, partial-download siblings) before each move.
+- **Reason:** The preview may be minutes old; a file may have started being written since. The same safety rules apply to explicit requests.
+
+### D-045 Zone.Identifier: referrer first for {domain} (M3/M5)
+- **Decision:** Rule domain conditions match either the `ReferrerUrl` or the `HostUrl` domain (suffix match: `github.com` matches `gist.github.com`). The `{domain}` token uses the referrer if present, otherwise the host.
+- **Reason:** Downloads are often served from CDNs (`objects.githubusercontent.com`) while the user was on `github.com`; the referrer is what people mean by "files from GitHub".

@@ -103,6 +103,25 @@ folders, **[win]** window manager and messages.
 | `SHGetKnownFolderPath(FOLDERID_Downloads ... FOLDERID_Music, KF_FLAG_DONT_VERIFY)` | Known folders including OneDrive/Group Policy redirection (FR-D1); `FOLDERID_Windows`, `ProgramFiles*`, `ProgramData` for the protected-location list. | [shell] known folders |
 | `LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE / LOWERCASE)` | Language-independent case mapping for extensions and globs. | [unicode] |
 
+### Persistence: config, history, stats (`config.cpp`, `history.cpp`, M3)
+
+| Call | Why | Concept |
+|---|---|---|
+| `CreateFileW(".tmp", GENERIC_WRITE, 0, CREATE_ALWAYS)`, `WriteFile`, `FlushFileBuffers` | Writes the new config completely and forces it to disk before it replaces the old one. | [io] durability, write-back cache |
+| `MoveFileExW(tmp, config.json, MOVEFILE_REPLACE_EXISTING \| MOVEFILE_WRITE_THROUGH)` | Atomic replace: the directory entry switches from the old file to the new one in one step, so a crash leaves either version, never a half-written file. `WRITE_THROUGH` flushes the rename. The only use of `REPLACE_EXISTING` besides the log, and only for Tidy's own files. | [fs] atomic rename as a commit point |
+| `MoveFileExW(config.json, config.json.corrupt-..., 0)` | Sets an unreadable config aside without risk of replacing anything. | [fs] |
+| `CreateFileW(history.jsonl, FILE_APPEND_DATA, FILE_SHARE_READ \| FILE_SHARE_DELETE, OPEN_ALWAYS)` + `WriteFile` | Append-only journal: each record is one write at end of file. | [io] append semantics |
+| `FlushFileBuffers(history)` | Once per batch of moves (group commit, D-040). | [io] durability vs throughput |
+| `CreateFileW(GENERIC_READ, FILE_SHARE_READ \| WRITE \| DELETE, FILE_FLAG_SEQUENTIAL_SCAN)`, `GetFileSizeEx`, `ReadFile` | Loads config and history without blocking other readers or writers. | [io] |
+| `SystemTimeToFileTime`, `FileTimeToSystemTime`, `TzSpecificLocalTimeToSystemTime` | ISO 8601 UTC timestamps in history; "files organized today" from local midnight. | [proc] time |
+
+### Undo and download source (`engine_pipeline.cpp`, `source_info.cpp`, M3)
+
+| Call | Why | Concept |
+|---|---|---|
+| `CreateFileW(path, FILE_READ_ATTRIBUTES, all sharing)` + `GetFileInformationByHandle` | (volume serial, file ID) of a restored file: identifies the file itself, independent of its name (D-042). | [fs] file IDs / MFT reference numbers |
+| `CreateFileW("<file>:Zone.Identifier", GENERIC_READ)`, `ReadFile` | Opens the `Zone.Identifier` alternate data stream that the Attachment Manager writes on downloads (FR-Z1). | [fs] NTFS alternate data streams |
+
 ## tidy.exe (UI and startup)
 
 ### Single instance (`single_instance.cpp`)
