@@ -67,6 +67,7 @@ configure_file(src/version.h.in ${CMAKE_BINARY_DIR}/generated/version.h @ONLY)
 # tidy_core: the engine. No UI code and no user32 dependency.
 # ---------------------------------------------------------------------------
 add_library(tidy_core STATIC
+    src/core/cleanup.cpp
     src/core/cli.cpp
     src/core/config.cpp
     src/core/defaults.cpp
@@ -136,9 +137,11 @@ if(TIDY_BUILD_TESTS)
 
     add_executable(tidy_tests
         tests/check.cpp
+        tests/test_cleanup.cpp
         tests/test_cli.cpp
         tests/test_config.cpp
         tests/test_destination.cpp
+        tests/test_edge_cases.cpp
         tests/test_engine.cpp
         tests/test_engine_move.cpp
         tests/test_engine_pause.cpp

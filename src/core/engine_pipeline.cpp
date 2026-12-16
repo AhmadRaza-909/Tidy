@@ -82,6 +82,16 @@ void Engine::ApplyAllSettings(const Settings& settings) {
     ReleaseSRWLockExclusive(&statusLock_);
     ApplyFolders(settings_.folders);
     UpdateSuggestion();
+    // Scheduled cleanup: armed only while some task is enabled and its preview
+    // was confirmed, so an idle Tidy without cleanup has no timer at all.
+    const bool anyCleanup =
+        std::any_of(settings_.cleanup.begin(), settings_.cleanup.end(),
+                    [](const CleanupTask& t) { return t.enabled && t.previewConfirmed; });
+    if (!anyCleanup) {
+        cleanupDueMs_ = PendingSet::kNever;
+    } else if (cleanupDueMs_ == PendingSet::kNever) {
+        cleanupDueMs_ = NowMs() + options_.cleanupStartDelayMs; // FR-C3: also on app start
+    }
     PublishStatus();
 }
 
@@ -126,7 +136,62 @@ bool Engine::IsRestored(std::uint32_t volume, std::uint64_t fileIndex) const {
 }
 
 std::uint64_t Engine::NextPipelineDeadlineMs() const {
-    return paused_ ? pauseUntilMs_ : PendingSet::kNever;
+    return std::min(paused_ ? pauseUntilMs_ : PendingSet::kNever, cleanupDueMs_);
+}
+
+CleanupPreview Engine::PreviewCleanupTask(const CleanupTask& task) const {
+    return PreviewCleanup(task, knownFolders_, protected_, NowFileTime());
+}
+
+void Engine::RunCleanupNow(const CleanupTask& task) {
+    Post([this, task]() {
+        RunCleanupTask(task);
+        Notify();
+    });
+}
+
+void Engine::RunCleanupTask(const CleanupTask& task) {
+    const CleanupPreview preview = PreviewCleanup(task, knownFolders_, protected_, NowFileTime());
+    if (!preview.problem.empty()) {
+        log_.Write(LogLevel::Warn, kTag, L"cleanup \"" + task.name + L"\": " + preview.problem);
+        return;
+    }
+    const CleanupResult result =
+        RunCleanup(preview, &cancelMoves_, [&](const CleanupItem& item, bool permanent) {
+            history_->AddCleanup(item.path, task.name, item.size, permanent); // FR-C4
+            historyDirty_ = true;
+        });
+    std::wstring message = L"cleanup \"" + task.name + L"\": ";
+    AppendDecimal(message, result.recycled);
+    message += L" to the Recycle Bin, ";
+    AppendDecimal(message, result.deleted);
+    message += L" deleted, ";
+    AppendDecimal(message, result.skipped);
+    message += L" skipped, ";
+    AppendDecimal(message, result.bytes / 1024);
+    message += L" KB freed";
+    log_.Write(LogLevel::Info, kTag, message);
+    history_->Sync();
+    historyDirty_ = false;
+}
+
+void Engine::RunScheduledCleanup() {
+    constexpr std::uint64_t kDayMs = 24ull * 3600ull * 1000ull;
+    constexpr std::uint64_t kRetryMs = 10ull * 60ull * 1000ull;
+    // "Once per day at idle": if the user is busy (or Tidy is paused), look
+    // again in 10 minutes. A long timer, never a loop.
+    const std::uint32_t idle = options_.userIdleSeconds ? options_.userIdleSeconds() : UINT32_MAX;
+    if (paused_ || idle < 120) {
+        cleanupDueMs_ = NowMs() + kRetryMs;
+        return;
+    }
+    cleanupDueMs_ = NowMs() + kDayMs;
+    for (const CleanupTask& task : settings_.cleanup) {
+        // Only tasks the user enabled after seeing their preview (FR-C3).
+        if (task.enabled && task.previewConfirmed) {
+            RunCleanupTask(task);
+        }
+    }
 }
 
 void Engine::Pause(std::uint32_t minutes) {

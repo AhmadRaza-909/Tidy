@@ -525,6 +525,9 @@ void Engine::OnCandidate(std::wstring_view path, std::uint32_t folderId, std::ui
 }
 
 void Engine::ProcessDue() {
+    if (NowMs() >= cleanupDueMs_) {
+        RunScheduledCleanup();
+    }
     if (paused_ && NowMs() >= pauseUntilMs_) {
         SetPaused(false, 0); // a timed pause ran out
     }

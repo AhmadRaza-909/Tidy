@@ -151,6 +151,15 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int) {
     engineOptions.dataDir = dataDir;
     engineOptions.throttle = !options.noThrottle;
     engineOptions.knownFolders = known;
+    engineOptions.userIdleSeconds = []() -> std::uint32_t {
+        // GetLastInputInfo is session-wide; called from the worker thread.
+        LASTINPUTINFO input{};
+        input.cbSize = sizeof(input);
+        if (!GetLastInputInfo(&input)) {
+            return 0;
+        }
+        return (GetTickCount() - input.dwTime) / 1000;
+    };
     tidy::Engine engine(log, engineOptions);
     if (const unsigned long error = engine.Start(loaded.settings); error != ERROR_SUCCESS) {
         std::wstring message = L"could not start the worker thread, error ";

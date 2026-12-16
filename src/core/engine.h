@@ -10,6 +10,7 @@
 // never in the middle of a move; queries return snapshots.
 #pragma once
 
+#include "core/cleanup.h"
 #include "core/event_queue.h"
 #include "core/filters.h"
 #include "core/history.h"
@@ -65,6 +66,10 @@ struct EngineOptions {
     bool throttle = true;                  // EcoQoS + background mode (M6 benchmark can disable)
     std::uint32_t retryIntervalMs = 60000; // FR-W6: unavailable folders are retried this often
     KnownFolders knownFolders;             // empty fields are resolved from the system
+    // Seconds since the user's last input (the UI supplies GetLastInputInfo);
+    // scheduled cleanup only runs when the user is idle (FR-C3).
+    std::function<std::uint32_t()> userIdleSeconds;
+    std::uint32_t cleanupStartDelayMs = 120000; // first run after startup
 };
 
 // Counters since Start (status line, tests, benchmarks).
@@ -157,6 +162,10 @@ class Engine {
     std::optional<Suggestion> CurrentSuggestion() const;
     void DismissSuggestion(const std::wstring& extension); // for this session; the UI also saves it
 
+    // FR-C: cleanup preview (any thread) and an explicit run (worker).
+    CleanupPreview PreviewCleanupTask(const CleanupTask& task) const;
+    void RunCleanupNow(const CleanupTask& task);
+
     EngineStats Stats() const;
     std::shared_ptr<const RuleSet> Rules() const;   // snapshot of the compiled rules
     std::vector<std::wstring> RuleProblems() const; // FR-R4: rules flagged as not working
@@ -222,6 +231,8 @@ class Engine {
     void LoadStats();
     void SaveStatsIfDirty();
     void UpdateSuggestion();
+    void RunScheduledCleanup();
+    void RunCleanupTask(const CleanupTask& task);
 
     void Notify();
     std::uint64_t NowMs() const;
@@ -275,6 +286,7 @@ class Engine {
     std::set<std::pair<std::uint32_t, std::uint64_t>> countedFiles_; // worker: count each file once
     std::set<std::wstring> dismissedThisSession_;                    // worker
     bool statsDirty_ = false;                                        // worker
+    std::uint64_t cleanupDueMs_ = PendingSet::kNever;                // worker
     std::optional<Suggestion> suggestion_;                           // guarded by statusLock_
     std::uint64_t pausedUntilPublic_ = 0;                            // guarded by statusLock_
 };

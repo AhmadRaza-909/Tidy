@@ -8,6 +8,7 @@
 #include "tray_app.h"
 #include "ui_util.h"
 
+#include "core/cleanup.h"
 #include "core/defaults.h"
 #include "core/destination.h"
 #include "core/path.h"
@@ -607,6 +608,136 @@ void FillGeneral(HWND page, SheetState& state) {
     }
 }
 
+// --- Cleanup tasks (FR-C1 to FR-C3) -------------------------------------------
+
+void FillCleanup(HWND page, SheetState& state, int select) {
+    const HWND list = GetDlgItem(page, IDC_CLEAN_LIST);
+    g_filling = true;
+    ListView_DeleteAllItems(list);
+    for (std::size_t i = 0; i < state.draft.cleanup.size(); ++i) {
+        const CleanupTask& t = state.draft.cleanup[i];
+        const int row = AddRow(list, static_cast<int>(i), t.name);
+        SetCell(list, row, 1, t.folder);
+        std::wstring days;
+        AppendDecimal(days, t.minAgeDays);
+        SetCell(list, row, 2, Format(IDS_DAYS, {days}));
+        ListView_SetCheckState(list, row, t.enabled ? TRUE : FALSE);
+    }
+    SelectRow(list, select);
+    g_filling = false;
+}
+
+// Shows what the task would remove now; true if the user confirmed.
+bool PreviewTask(HWND owner, TrayApp& app, const CleanupTask& task) {
+    const CleanupPreview preview = app.engine().PreviewCleanupTask(task);
+    if (!preview.problem.empty()) {
+        ShowError(owner, preview.problem, 0);
+        return false;
+    }
+    OrganizePlan plan;
+    for (const CleanupItem& item : preview.items) {
+        plan.moves.push_back(PlannedMove{item.path, std::wstring(), task.name, item.size});
+    }
+    plan.bytes = preview.bytes;
+    return ShowPlanDialog(owner, PlanKind::Cleanup, plan);
+}
+
+struct CleanupArgs {
+    TrayApp* app;
+    CleanupTask* task;
+};
+
+INT_PTR CALLBACK CleanupProc(HWND dialog, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* args = reinterpret_cast<CleanupArgs*>(GetWindowLongPtrW(dialog, DWLP_USER));
+    switch (msg) {
+    case WM_INITDIALOG: {
+        SetWindowLongPtrW(dialog, DWLP_USER, lParam);
+        args = reinterpret_cast<CleanupArgs*>(lParam);
+        ApplyTitleBarTheme(dialog);
+        const CleanupTask& t = *args->task;
+        SetItemText(dialog, IDC_C_NAME, t.name);
+        SetChecked(dialog, IDC_C_ENABLED, t.enabled);
+        SetItemText(dialog, IDC_C_FOLDER, t.folder);
+        SetItemText(dialog, IDC_C_PATTERN, t.pattern);
+        SetDlgItemInt(dialog, IDC_C_AGE, t.minAgeDays, FALSE);
+        SetChecked(dialog, IDC_C_RECURSIVE, t.recursive);
+        SetChecked(dialog, IDC_C_PERMANENT, t.permanent);
+        return TRUE;
+    }
+    case WM_COMMAND:
+        if (args == nullptr) {
+            return FALSE;
+        }
+        switch (LOWORD(wParam)) {
+        case IDC_C_BROWSE: {
+            std::wstring folder;
+            if (PickFolder(dialog, args->app->engine().KnownFolderPaths().downloads, folder)) {
+                SetItemText(dialog, IDC_C_FOLDER, folder);
+            }
+            return TRUE;
+        }
+        case IDOK: {
+            CleanupTask t = *args->task;
+            t.name = GetItemText(dialog, IDC_C_NAME);
+            t.enabled = IsChecked(dialog, IDC_C_ENABLED);
+            t.folder = GetItemText(dialog, IDC_C_FOLDER);
+            t.pattern = GetItemText(dialog, IDC_C_PATTERN);
+            const UINT age = GetDlgItemInt(dialog, IDC_C_AGE, nullptr, FALSE);
+            t.minAgeDays = age == 0 ? 1 : age;
+            t.recursive = IsChecked(dialog, IDC_C_RECURSIVE);
+            t.permanent = IsChecked(dialog, IDC_C_PERMANENT);
+            if (t.name.empty()) {
+                t.name = LoadStrCopy(IDS_CLEAN_NEW);
+            }
+            const CleanupPreview preview = args->app->engine().PreviewCleanupTask(t);
+            if (!preview.problem.empty()) {
+                ShowError(dialog, preview.problem, 0);
+                return TRUE;
+            }
+            if (t.permanent) {
+                // FR-C2: permanent deletion only for %TEMP%, with a warning.
+                if (!IsTempFolder(preview.folder)) {
+                    ShowError(dialog, LoadStr(IDS_CLEAN_TEMP_ONLY), 0);
+                    SetChecked(dialog, IDC_C_PERMANENT, false);
+                    return TRUE;
+                }
+                if (!Confirm(dialog, IDS_CONFIRM_PERMANENT)) {
+                    return TRUE;
+                }
+            }
+            if (t.folder != args->task->folder || t.pattern != args->task->pattern ||
+                t.minAgeDays != args->task->minAgeDays || t.recursive != args->task->recursive ||
+                t.permanent != args->task->permanent) {
+                t.previewConfirmed = false; // what it removes changed: preview again
+            }
+            *args->task = t;
+            EndDialog(dialog, IDOK);
+            return TRUE;
+        }
+        case IDCANCEL:
+            EndDialog(dialog, IDCANCEL);
+            return TRUE;
+        default:
+            return FALSE;
+        }
+    default:
+        return FALSE;
+    }
+}
+
+bool EditCleanupTask(HWND owner, TrayApp& app, CleanupTask& task) {
+    CleanupArgs args{&app, &task};
+    if (DialogBoxParamW(ModuleInstance(), MAKEINTRESOURCEW(IDD_CLEANUP), owner, &CleanupProc,
+                        reinterpret_cast<LPARAM>(&args)) != IDOK) {
+        return false;
+    }
+    // FR-C3: a preview before the first run.
+    if (task.enabled && !task.previewConfirmed) {
+        task.previewConfirmed = PreviewTask(owner, app, task);
+    }
+    return true;
+}
+
 INT_PTR CALLBACK GeneralProc(HWND page, UINT msg, WPARAM wParam, LPARAM lParam) {
     SheetState* state = PageState(page);
     switch (msg) {
@@ -619,6 +750,13 @@ INT_PTR CALLBACK GeneralProc(HWND page, UINT msg, WPARAM wParam, LPARAM lParam) 
         AddChoices(page, IDC_GEN_DUPLICATES, {IDS_DUP_KEEP, IDS_DUP_RENAME, IDS_DUP_SKIP},
                    static_cast<int>(s.duplicates));
         AddChoices(page, IDC_GEN_LANGUAGE, {IDS_LANG_ENGLISH}, 0);
+        const HWND cleanList = GetDlgItem(page, IDC_CLEAN_LIST);
+        ListView_SetExtendedListViewStyle(cleanList, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT |
+                                                         LVS_EX_DOUBLEBUFFER);
+        AddColumn(cleanList, 0, IDS_COL_NAME, 70);
+        AddColumn(cleanList, 1, IDS_COL_FOLDER, 70);
+        AddColumn(cleanList, 2, IDS_COL_OLDER, 40);
+        FillCleanup(page, *state, 0);
         // A global hotkey must use Ctrl or Alt, so plain keys are rejected.
         SendDlgItemMessageW(page, IDC_GEN_HOTKEY, HKM_SETRULES, HKCOMB_NONE | HKCOMB_S,
                             MAKELPARAM(HOTKEYF_CONTROL | HOTKEYF_ALT, 0));
@@ -637,6 +775,46 @@ INT_PTR CALLBACK GeneralProc(HWND page, UINT msg, WPARAM wParam, LPARAM lParam) 
                                                : std::wstring(ParentOf(config.configPath)));
             return TRUE;
         }
+        auto& tasks = state->draft.cleanup;
+        const int sel = SelectedRow(GetDlgItem(page, IDC_CLEAN_LIST));
+        const bool valid = sel >= 0 && static_cast<std::size_t>(sel) < tasks.size();
+        if (id == IDC_CLEAN_ADD) {
+            CleanupTask task;
+            task.name = LoadStrCopy(IDS_CLEAN_NEW);
+            task.folder = L"{Downloads}";
+            task.enabled = true;
+            if (EditCleanupTask(page, *state->app, task)) {
+                tasks.push_back(task);
+                FillCleanup(page, *state, static_cast<int>(tasks.size()) - 1);
+                Changed(page);
+            }
+            return TRUE;
+        }
+        if (id == IDC_CLEAN_EDIT && valid) {
+            CleanupTask task = tasks[static_cast<std::size_t>(sel)];
+            if (EditCleanupTask(page, *state->app, task)) {
+                tasks[static_cast<std::size_t>(sel)] = task;
+                FillCleanup(page, *state, sel);
+                Changed(page);
+            }
+            return TRUE;
+        }
+        if (id == IDC_CLEAN_REMOVE && valid) {
+            tasks.erase(tasks.begin() + sel);
+            FillCleanup(page, *state, sel > 0 ? sel - 1 : 0);
+            Changed(page);
+            return TRUE;
+        }
+        if (id == IDC_CLEAN_PREVIEW && valid) {
+            // Preview on request; confirming it runs the task now.
+            CleanupTask& task = tasks[static_cast<std::size_t>(sel)];
+            if (PreviewTask(page, *state->app, task)) {
+                task.previewConfirmed = true;
+                state->app->engine().RunCleanupNow(task);
+                Changed(page);
+            }
+            return TRUE;
+        }
         if (id == IDC_GEN_RESETALL) {
             if (Confirm(page, IDS_CONFIRM_RESET)) {
                 Settings fresh = DefaultSettings(state->app->engine().KnownFolderPaths());
@@ -653,7 +831,29 @@ INT_PTR CALLBACK GeneralProc(HWND page, UINT msg, WPARAM wParam, LPARAM lParam) 
     }
     case WM_NOTIFY: {
         const auto* header = reinterpret_cast<const NMHDR*>(lParam);
-        if (state == nullptr || header->code != PSN_APPLY) {
+        if (state == nullptr) {
+            return FALSE;
+        }
+        if (static_cast<int>(header->idFrom) == IDC_CLEAN_LIST && header->code == LVN_ITEMCHANGED &&
+            !g_filling) {
+            const auto* change = reinterpret_cast<const NMLISTVIEW*>(lParam);
+            auto& tasks = state->draft.cleanup;
+            if (CheckboxToggled(change) && change->iItem >= 0 &&
+                static_cast<std::size_t>(change->iItem) < tasks.size()) {
+                CleanupTask& task = tasks[static_cast<std::size_t>(change->iItem)];
+                task.enabled = ListView_GetCheckState(header->hwndFrom, change->iItem) != FALSE;
+                if (task.enabled && !task.previewConfirmed) {
+                    task.previewConfirmed = PreviewTask(page, *state->app, task);
+                    if (!task.previewConfirmed) {
+                        task.enabled = false; // no unattended run without a preview
+                        FillCleanup(page, *state, change->iItem);
+                    }
+                }
+                Changed(page);
+            }
+            return TRUE;
+        }
+        if (header->code != PSN_APPLY) {
             return FALSE;
         }
         Settings& s = state->draft;
