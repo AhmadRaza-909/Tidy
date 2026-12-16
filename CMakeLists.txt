@@ -118,8 +118,10 @@ add_executable(tidy WIN32
 target_include_directories(tidy PRIVATE src/ui)
 target_link_libraries(tidy PRIVATE tidy_options tidy_core user32 shell32 comctl32 ole32 advapi32 dwmapi)
 # The application manifest is embedded by resources.rc, so the linker must not
-# generate a second one.
-target_link_options(tidy PRIVATE /MANIFEST:NO)
+# generate a second one. The Release map file feeds tools/map_summary.py (size
+# breakdown in docs/BENCHMARKS.md); it does not change the executable.
+target_link_options(tidy PRIVATE /MANIFEST:NO
+    "$<$<CONFIG:Release>:/MAP:$<TARGET_FILE_DIR:tidy>/tidy.map>")
 
 # ---------------------------------------------------------------------------
 # Development tools (not shipped)

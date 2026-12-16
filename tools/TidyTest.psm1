@@ -29,6 +29,9 @@ public static class TidyNative {
     public static extern IntPtr LocalFree(IntPtr memory);
     [DllImport("kernel32.dll")]
     public static extern bool CloseHandle(IntPtr handle);
+    // ThreadQuerySetWin32StartAddress (9): the thread's start routine, as Process Explorer shows it.
+    [DllImport("ntdll.dll")]
+    public static extern int NtQueryInformationThread(IntPtr thread, int infoClass, out IntPtr info, int length, IntPtr returnLength);
 }
 '@
 }
@@ -153,15 +156,20 @@ function Get-TidyCycles {
 
 function Get-TidyThreadCycles {
     <#
-    Per-thread CPU cycles and names (SetThreadDescription) for every thread of the
-    process. Returns a hashtable: thread id -> object with Id, Name, Cycles.
+    Per-thread CPU cycles, names (SetThreadDescription) and start address for every
+    thread of the process. Returns a hashtable: thread id -> object with Id, Name,
+    Cycles, Start ("module.dll+0xoffset"; it tells Tidy's threads from Windows
+    thread-pool threads, which start in ntdll.dll).
     #>
     param([Parameter(Mandatory = $true)][System.Diagnostics.Process]$Process)
+    $THREAD_QUERY_INFORMATION = 0x0040
     $THREAD_QUERY_LIMITED_INFORMATION = 0x0800
     $Process.Refresh()
+    $modules = @()
+    try { $modules = @($Process.Modules | ForEach-Object { [pscustomobject]@{ Name = $_.ModuleName; Base = $_.BaseAddress.ToInt64(); Size = [int64]$_.ModuleMemorySize } }) } catch { }
     $result = @{}
     foreach ($thread in $Process.Threads) {
-        $handle = [TidyNative]::OpenThread($THREAD_QUERY_LIMITED_INFORMATION, $false, [uint32]$thread.Id)
+        $handle = [TidyNative]::OpenThread($THREAD_QUERY_INFORMATION -bor $THREAD_QUERY_LIMITED_INFORMATION, $false, [uint32]$thread.Id)
         if ($handle -eq [IntPtr]::Zero) { continue }  # thread exited meanwhile
         try {
             [uint64]$cycles = 0
@@ -172,7 +180,16 @@ function Get-TidyThreadCycles {
                 $name = [System.Runtime.InteropServices.Marshal]::PtrToStringUni($text)
                 $null = [TidyNative]::LocalFree($text)
             }
-            $result[[int]$thread.Id] = [pscustomobject]@{ Id = [int]$thread.Id; Name = $name; Cycles = $cycles }
+            $start = ''
+            $address = [IntPtr]::Zero
+            if ([TidyNative]::NtQueryInformationThread($handle, 9, [ref]$address, [IntPtr]::Size, [IntPtr]::Zero) -eq 0) {
+                $a = $address.ToInt64()
+                $start = '0x{0:x}' -f $a
+                foreach ($m in $modules) {
+                    if ($a -ge $m.Base -and $a -lt $m.Base + $m.Size) { $start = '{0}+0x{1:x}' -f $m.Name, ($a - $m.Base); break }
+                }
+            }
+            $result[[int]$thread.Id] = [pscustomobject]@{ Id = [int]$thread.Id; Name = $name; Cycles = $cycles; Start = $start }
         } finally {
             $null = [TidyNative]::CloseHandle($handle)
         }

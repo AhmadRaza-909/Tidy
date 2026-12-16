@@ -138,15 +138,17 @@ try {
     # Per-thread view: which thread used the cycles, and which threads came or went.
     # Threads that exited during the window are counted up to their last sample.
     $lines += ''
-    $lines += '| Thread | Name | Cycles in window | Present |'
-    $lines += '|---|---|---|---|'
+    $lines += '| Thread | Name | Start address | Cycles in window | Present |'
+    $lines += '|---|---|---|---|---|'
     $ids = @($threadsBefore.Keys) + @($threadsAfter.Keys) | Sort-Object -Unique
     foreach ($id in $ids) {
         $before = $threadsBefore[$id]
         $after = $threadsAfter[$id]
         $name = ''
-        if ($null -ne $after) { $name = $after.Name } else { $name = $before.Name }
+        $start = ''
+        if ($null -ne $after) { $name = $after.Name; $start = $after.Start } else { $name = $before.Name; $start = $before.Start }
         if (-not $name) { $name = '(unnamed)' }
+        if (-not $start) { $start = '?' }
         if ($null -ne $before -and $null -ne $after) {
             $delta = '{0:N0}' -f ($after.Cycles - $before.Cycles); $present = 'start and end'
         } elseif ($null -ne $after) {
@@ -154,7 +156,7 @@ try {
         } else {
             $delta = 'n/a (exited)'; $present = 'start only'
         }
-        $lines += "| $id | $name | $delta | $present |"
+        $lines += "| $id | $name | $start | $delta | $present |"
     }
     $table = $lines -join "`n"
     Write-Host $table

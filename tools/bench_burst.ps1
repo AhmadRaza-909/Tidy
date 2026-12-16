@@ -72,7 +72,7 @@ try {
     while ([DateTime]::UtcNow -lt $deadline) {
         $process.Refresh()
         $peakPrivate = [Math]::Max($peakPrivate, $process.PrivateMemorySize64)
-        $moved = @([System.IO.Directory]::GetFiles($out)).Count
+        if ([System.IO.Directory]::Exists($out)) { $moved = @([System.IO.Directory]::GetFiles($out)).Count }
         if ($moved -ge $Files) { break }
         Start-Sleep -Milliseconds 100
     }
