@@ -1,0 +1,97 @@
+cmake_minimum_required(VERSION 3.21)
+
+project(Tidy
+    VERSION 0.1.0
+    DESCRIPTION "Real-time file organizer for Windows"
+    LANGUAGES CXX RC)
+
+if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    message(FATAL_ERROR "Tidy is built with MSVC (cl.exe). Run build.ps1, which sets up the "
+                        "Visual Studio developer environment for you.")
+endif()
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+option(TIDY_BUILD_TESTS "Build unit and integration tests" ON)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Static CRT: /MT in Release, /MTd in Debug. No vcruntime/ucrt DLL dependency.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+# CMake links ten Windows import libraries into every target by default.
+# Keep only kernel32 and name every other library on the target that needs it,
+# so the import tables show the real dependencies (tidy_tests, which links only
+# tidy_core, must never import user32).
+set(CMAKE_CXX_STANDARD_LIBRARIES "kernel32.lib")
+
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
+# ---------------------------------------------------------------------------
+# Shared compiler and linker settings (SPEC.md section 2).
+# cmake_minimum_required(3.21) makes CMP0092 and CMP0117 NEW, so CMake adds
+# neither /W3 nor /GR by default; every warning and RTTI flag below is ours.
+# ---------------------------------------------------------------------------
+add_library(tidy_options INTERFACE)
+
+set(TIDY_CXX_FLAGS
+    /W4 /WX            # all level-4 warnings, as errors
+    /permissive-       # standards conformance
+    /utf-8             # source and execution character sets are UTF-8
+    /Zc:__cplusplus
+    /Zc:inline         # drop unreferenced COMDATs early
+    /GR-               # no RTTI: Tidy never uses dynamic_cast or typeid
+    /EHsc              # C++ exceptions only (MSVC STL requires them; see DECISIONS.md)
+    /Gy /Gw            # function- and data-level COMDATs so /OPT:REF can drop unused code
+)
+target_compile_options(tidy_options INTERFACE
+    "$<$<COMPILE_LANGUAGE:CXX>:${TIDY_CXX_FLAGS}>"
+    "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CONFIG:Release>>:/GL>")
+
+target_compile_definitions(tidy_options INTERFACE
+    UNICODE _UNICODE           # W functions only
+    WIN32_LEAN_AND_MEAN NOMINMAX
+    _WIN32_WINNT=0x0A00 WINVER=0x0A00)   # Windows 10 and later
+
+target_link_options(tidy_options INTERFACE
+    /WX
+    "$<$<CONFIG:Release>:/LTCG;/OPT:REF;/OPT:ICF;/INCREMENTAL:NO>")
+
+configure_file(src/version.h.in ${CMAKE_BINARY_DIR}/generated/version.h @ONLY)
+
+# ---------------------------------------------------------------------------
+# tidy_core: the engine. No UI code and no user32 dependency.
+# ---------------------------------------------------------------------------
+add_library(tidy_core STATIC
+    src/core/cli.cpp
+    src/core/engine.cpp
+    src/core/log.cpp
+    src/core/paths.cpp
+    src/core/text.cpp)
+target_include_directories(tidy_core PUBLIC src ${CMAKE_BINARY_DIR}/generated)
+target_link_libraries(tidy_core
+    PRIVATE tidy_options
+    PUBLIC shell32 ole32 uuid)  # SHGetKnownFolderPath, CoTaskMemFree, FOLDERID_* GUIDs
+set_target_properties(tidy_core PROPERTIES
+    STATIC_LIBRARY_OPTIONS "$<$<CONFIG:Release>:/LTCG>")
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+if(TIDY_BUILD_TESTS)
+    enable_testing()
+
+    add_executable(tidy_tests
+        tests/check.cpp
+        tests/test_cli.cpp
+        tests/test_engine.cpp
+        tests/test_log.cpp
+        tests/test_paths.cpp
+        tests/test_text.cpp)
+    target_link_libraries(tidy_tests PRIVATE tidy_options tidy_core)
+    add_test(NAME unit COMMAND tidy_tests)
+endif()
