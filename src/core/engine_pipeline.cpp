@@ -1,9 +1,11 @@
 // What happens to a file after its quiet period (SPEC.md section 3 data flow):
-// stability check -> rules -> destination -> move.
+// stability check -> rules -> destination -> move -> history.
+// Also the commands that move files on request: undo and "organize existing".
 #include "core/engine.h"
 
 #include "core/destination.h"
 #include "core/path.h"
+#include "core/source_info.h"
 #include "core/stability.h"
 #include "core/text.h"
 
@@ -26,15 +28,6 @@ std::uint64_t QpcNow() {
     return static_cast<std::uint64_t>(now.QuadPart);
 }
 
-// Placeholder until Zone.Identifier support (M5): no download source known.
-class NoSource final : public SourceLookup {
-  public:
-    const std::vector<std::wstring>& Domains() override { return empty_; }
-
-  private:
-    std::vector<std::wstring> empty_;
-};
-
 void AppendMs(std::wstring& out, std::uint64_t microseconds) {
     AppendDecimal(out, microseconds / 1000);
     out += L'.';
@@ -42,11 +35,41 @@ void AppendMs(std::wstring& out, std::uint64_t microseconds) {
     out += L" ms";
 }
 
+// Midnight today (local time) as a UTC FILETIME.
+std::uint64_t StartOfLocalDay() {
+    SYSTEMTIME local{};
+    GetLocalTime(&local);
+    local.wHour = local.wMinute = local.wSecond = local.wMilliseconds = 0;
+    SYSTEMTIME utc{};
+    FILETIME ft{};
+    if (!TzSpecificLocalTimeToSystemTime(nullptr, &local, &utc) ||
+        !SystemTimeToFileTime(&utc, &ft)) {
+        return 0;
+    }
+    return FileTimeToU64(ft.dwLowDateTime, ft.dwHighDateTime);
+}
+
+bool Identify(const std::wstring& path, std::uint32_t& volume, std::uint64_t& index) {
+    const HANDLE file = CreateFileW(ToExtendedPath(path).c_str(), FILE_READ_ATTRIBUTES,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                    OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    const BOOL ok = GetFileInformationByHandle(file, &info);
+    CloseHandle(file);
+    volume = info.dwVolumeSerialNumber;
+    index = FileTimeToU64(info.nFileIndexLow, info.nFileIndexHigh);
+    return ok != FALSE;
+}
+
 } // namespace
 
 void Engine::ApplyAllSettings(const Settings& settings) {
     settings_ = settings;
     exclusions_.Set(settings_.exclusions);
+    history_->SetLimit(settings_.historyLimit);
     std::shared_ptr<const RuleSet> compiled = RuleSet::Compile(settings_.rules);
     for (const std::wstring& problem : compiled->Problems()) {
         log_.Write(LogLevel::Warn, kTag, problem);
@@ -92,6 +115,10 @@ void Engine::RememberMoved(const std::wstring& path) {
     recentlyMoved_[path] = now + settings_.quietPeriodMs + 10000;
 }
 
+bool Engine::IsRestored(std::uint32_t volume, std::uint64_t fileIndex) const {
+    return restored_.count({volume, fileIndex}) != 0;
+}
+
 std::uint64_t Engine::NextPipelineDeadlineMs() const {
     return PendingSet::kNever;
 }
@@ -117,7 +144,109 @@ std::vector<std::wstring> Engine::RuleProblems() const {
     return copy;
 }
 
+std::vector<HistoryEntry> Engine::RecentHistory(std::size_t count) const {
+    return history_ ? history_->Recent(count) : std::vector<HistoryEntry>();
+}
+
+std::uint64_t Engine::MovedToday() const {
+    return history_ ? history_->MovesSince(StartOfLocalDay()) : 0;
+}
+
+void Engine::Undo(std::uint64_t id) {
+    Post([this, id]() { UndoNow(id); });
+}
+
+void Engine::UndoLast() {
+    Post([this]() {
+        if (const std::uint64_t id = history_->NewestUndoable(); id != 0) {
+            UndoNow(id);
+        }
+    });
+}
+
+void Engine::UndoSince(std::uint32_t minutes) {
+    Post([this, minutes]() {
+        const std::uint64_t window = static_cast<std::uint64_t>(minutes) * 60ull * 10000000ull;
+        const std::uint64_t now = NowFileTime();
+        for (const std::uint64_t id : history_->UndoableSince(now > window ? now - window : 0)) {
+            UndoNow(id);
+        }
+    });
+}
+
+void Engine::ClearHistory() {
+    Post([this]() {
+        history_->Clear();
+        log_.Write(LogLevel::Info, kTag, L"history cleared");
+        Notify();
+    });
+}
+
+void Engine::OrganizeNow(std::vector<PlannedMove> plan) {
+    Post([this, moves = std::move(plan)]() {
+        std::wstring message = L"organizing ";
+        AppendDecimal(message, moves.size());
+        message += L" existing file(s)";
+        log_.Write(LogLevel::Info, kTag, message);
+        for (const PlannedMove& planned : moves) {
+            if (WaitForSingleObject(stop_, 0) == WAIT_OBJECT_0) {
+                break;
+            }
+            MovePlanned(planned);
+        }
+        history_->Sync();
+        Notify();
+    });
+}
+
+OrganizePlan Engine::PlanExisting(const Settings& settings) const {
+    const std::shared_ptr<const RuleSet> compiled = RuleSet::Compile(settings.rules);
+    return PlanOrganize(settings, *compiled, knownFolders_, protected_);
+}
+
 void Engine::PublishStatus() {
+    Notify();
+}
+
+void Engine::OnUnmatched(const std::wstring&, const StableFile&) {
+    AcquireSRWLockExclusive(&statusLock_);
+    ++stats_.unmatched;
+    ReleaseSRWLockExclusive(&statusLock_);
+}
+
+void Engine::AddApproval(PlannedMove move) {
+    AcquireSRWLockExclusive(&statusLock_);
+    const bool known = std::any_of(approvals_.begin(), approvals_.end(), [&](const PlannedMove& m) {
+        return EqualsIgnoreCase(m.source, move.source);
+    });
+    if (!known) {
+        approvals_.push_back(std::move(move));
+    }
+    ReleaseSRWLockExclusive(&statusLock_);
+    if (!known) {
+        Notify();
+    }
+}
+
+std::vector<PlannedMove> Engine::PendingApprovals() const {
+    AcquireSRWLockShared(&statusLock_);
+    std::vector<PlannedMove> copy = approvals_;
+    ReleaseSRWLockShared(&statusLock_);
+    return copy;
+}
+
+void Engine::ApprovePending() {
+    AcquireSRWLockExclusive(&statusLock_);
+    std::vector<PlannedMove> moves;
+    moves.swap(approvals_);
+    ReleaseSRWLockExclusive(&statusLock_);
+    OrganizeNow(std::move(moves));
+}
+
+void Engine::DismissPending() {
+    AcquireSRWLockExclusive(&statusLock_);
+    approvals_.clear();
+    ReleaseSRWLockExclusive(&statusLock_);
     Notify();
 }
 
@@ -160,16 +289,15 @@ void Engine::ProcessFile(PendingFile& file) {
     }
     case Readiness::Skip:
         return;
-    case Readiness::Changed:
+    case Readiness::Changed: {
         // Changed without a new event: take a new snapshot, wait again.
         file.hasSnapshot = true;
         file.size = info.size;
         file.lastWrite = info.lastWrite;
-        {
-            const std::uint64_t due = NowMs() + settings_.quietPeriodMs;
-            pending_.Reschedule(std::move(file), due);
-        }
+        const std::uint64_t due = NowMs() + settings_.quietPeriodMs;
+        pending_.Reschedule(std::move(file), due);
         return;
+    }
     case Readiness::InUse: {
         const std::uint32_t delay = InUseBackoffMs(file.attempts);
         if (delay == 0) {
@@ -188,6 +316,9 @@ void Engine::ProcessFile(PendingFile& file) {
     case Readiness::Ready:
         break;
     }
+    if (IsRestored(info.volumeSerial, info.fileIndex)) {
+        return; // the user undid this move: leave the file alone
+    }
 
     const std::wstring_view name = FileNameOf(file.path);
     const std::wstring extension = ToLowerInvariant(ExtensionOf(name));
@@ -197,12 +328,10 @@ void Engine::ProcessFile(PendingFile& file) {
     facts.size = info.size;
     facts.lastWrite = info.lastWrite;
 
-    NoSource source;
+    ZoneLookup source(file.path); // reads Zone.Identifier only if a rule needs it
     const CompiledRule* rule = rules_ ? rules_->Match(facts, NowFileTime(), &source) : nullptr;
     if (rule == nullptr) {
-        AcquireSRWLockExclusive(&statusLock_);
-        ++stats_.unmatched;
-        ReleaseSRWLockExclusive(&statusLock_);
+        OnUnmatched(extension, info);
         return;
     }
 
@@ -210,6 +339,11 @@ void Engine::ProcessFile(PendingFile& file) {
     values.folders = &knownFolders_;
     SetDateFromFileTime(values, info.lastWrite);
     values.extension = extension;
+    std::wstring domain;
+    if (rule->destination.find(L"{domain}") != std::wstring::npos) {
+        domain = source.PrimaryDomain();
+    }
+    values.domain = domain;
     std::wstring destination;
     std::wstring problem;
     if (!ExpandDestination(rule->destination, values, destination, &problem)) {
@@ -224,6 +358,10 @@ void Engine::ProcessFile(PendingFile& file) {
     if (EqualsIgnoreCase(destination, ParentOf(file.path))) {
         return; // already where the rule wants it
     }
+    if (settings_.askBeforeMoving) {
+        AddApproval(PlannedMove{file.path, destination, rule->name, info.size});
+        return;
+    }
 
     MoveRequest request;
     request.source = file.path;
@@ -233,20 +371,56 @@ void Engine::ProcessFile(PendingFile& file) {
     request.duplicates = settings_.duplicates;
     request.cancel = &cancelMoves_;
     const MoveResult result = MoveFileSafely(request);
-    OnMoved(file, *rule, result);
+    OnMoved(file.path, rule->name, info.size, file.lastEventQpc, result, rule);
 }
 
-void Engine::OnMoved(const PendingFile& file, const CompiledRule& rule, const MoveResult& result) {
+void Engine::MovePlanned(const PlannedMove& planned) {
+    // Explicit user request, but the same safety rules: complete, unlocked.
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(ToExtendedPath(planned.source).c_str(), GetFileExInfoStandard,
+                              &data)) {
+        return; // gone since the preview
+    }
+    FileSnapshot snapshot;
+    snapshot.valid = true;
+    snapshot.size = FileTimeToU64(data.nFileSizeLow, data.nFileSizeHigh);
+    snapshot.lastWrite =
+        FileTimeToU64(data.ftLastWriteTime.dwLowDateTime, data.ftLastWriteTime.dwHighDateTime);
+    StableFile info;
+    unsigned long error = 0;
+    if (CheckReady(planned.source, snapshot, info, error) != Readiness::Ready) {
+        log_.Write(LogLevel::Info, kTag, L"skipped (in use or changed): " + planned.source);
+        return;
+    }
+    MoveRequest request;
+    request.source = planned.source;
+    request.destinationDir = planned.destinationDir;
+    request.name.assign(FileNameOf(planned.source));
+    request.expectedSize = info.size;
+    request.duplicates = settings_.duplicates;
+    request.cancel = &cancelMoves_;
+    OnMoved(planned.source, planned.rule, info.size, 0, MoveFileSafely(request), nullptr);
+}
+
+void Engine::RecordMove(const std::wstring& from, const MoveResult& result,
+                        const std::wstring& rule, std::uint64_t size) {
+    history_->AddMove(from, result.finalPath, rule, size);
+    historyDirty_ = true;
+}
+
+void Engine::OnMoved(const std::wstring& from, const std::wstring& ruleName, std::uint64_t size,
+                     std::uint64_t lastEventQpc, const MoveResult& result,
+                     const CompiledRule* rule) {
     if (result.outcome == MoveOutcome::Moved) {
         RememberMoved(result.finalPath);
+        RecordMove(from, result, ruleName, size);
         std::wstring message =
-            L"moved " + file.path + L" -> " + result.finalPath + L" [" + rule.name + L"] ";
+            L"moved " + from + L" -> " + result.finalPath + L" [" + ruleName + L"] ";
         message += result.crossVolume ? L"copy+delete " : L"rename ";
         AppendMs(message, result.elapsedUs);
-        if (file.lastEventQpc != 0) {
+        if (lastEventQpc != 0) {
             message += L"; event_to_move_ms=";
-            const std::uint64_t ticks = QpcNow() - file.lastEventQpc;
-            AppendDecimal(message, ticks * 1000 / qpcFrequency_);
+            AppendDecimal(message, (QpcNow() - lastEventQpc) * 1000 / qpcFrequency_);
         }
         log_.Write(LogLevel::Info, kTag, message);
         if (result.verifyFailed) {
@@ -261,7 +435,7 @@ void Engine::OnMoved(const PendingFile& file, const CompiledRule& rule, const Mo
     }
     if (result.outcome == MoveOutcome::SkippedDuplicate) {
         log_.Write(LogLevel::Info, kTag,
-                   L"identical file already in the destination, left in place: " + file.path +
+                   L"identical file already in the destination, left in place: " + from +
                        L" (same as " + result.finalPath + L")");
         AcquireSRWLockExclusive(&statusLock_);
         ++stats_.skippedDuplicates;
@@ -269,19 +443,62 @@ void Engine::OnMoved(const PendingFile& file, const CompiledRule& rule, const Mo
         return;
     }
     // FR-M5: log, leave the file in place, do not retry until it changes.
-    std::wstring message = L"could not move " + file.path + L" (error ";
+    std::wstring message = L"could not move " + from + L" (error ";
     AppendDecimal(message, result.error);
     message += L')';
     log_.Write(LogLevel::Warn, kTag, message);
     AcquireSRWLockExclusive(&statusLock_);
     ++stats_.failed;
     ReleaseSRWLockExclusive(&statusLock_);
-    if (result.destinationProblem) {
+    if (result.destinationProblem && rule != nullptr) {
         std::wstring problem = L"the destination folder cannot be used (error ";
         AppendDecimal(problem, result.error);
         problem += L").";
-        FlagRule(rule, problem);
+        FlagRule(*rule, problem);
     }
+}
+
+void Engine::UndoNow(std::uint64_t id) {
+    HistoryEntry entry;
+    if (!history_->Find(id, entry) || entry.kind != HistoryKind::Move ||
+        entry.state != UndoState::Undoable) {
+        return;
+    }
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(ToExtendedPath(entry.to).c_str(), GetFileExInfoStandard, &data)) {
+        // FR-H3: the file was moved or deleted since: not undoable, no error.
+        history_->MarkNotUndoable(id);
+        historyDirty_ = true;
+        log_.Write(LogLevel::Info, kTag, L"cannot undo, the file is no longer at " + entry.to);
+        Notify();
+        return;
+    }
+    MoveRequest request;
+    request.source = entry.to;
+    request.destinationDir.assign(ParentOf(entry.from));
+    request.name.assign(FileNameOf(entry.from));
+    request.expectedSize = FileTimeToU64(data.nFileSizeLow, data.nFileSizeHigh);
+    request.style = ConflictStyle::Restored; // original name taken: "a (restored).pdf"
+    request.cancel = &cancelMoves_;
+    const MoveResult result = MoveFileSafely(request);
+    if (result.outcome != MoveOutcome::Moved) {
+        std::wstring message = L"could not undo the move of " + entry.from + L" (error ";
+        AppendDecimal(message, result.error);
+        message += L')';
+        log_.Write(LogLevel::Warn, kTag, message);
+        return;
+    }
+    // The file is back in a watched folder: do not organize it again.
+    RememberMoved(result.finalPath);
+    std::uint32_t volume = 0;
+    std::uint64_t index = 0;
+    if (Identify(result.finalPath, volume, index)) {
+        restored_.insert({volume, index});
+    }
+    history_->MarkUndone(id, result.finalPath);
+    historyDirty_ = true;
+    log_.Write(LogLevel::Info, kTag, L"undo: " + entry.to + L" -> " + result.finalPath);
+    Notify();
 }
 
 } // namespace tidy

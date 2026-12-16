@@ -103,6 +103,24 @@ std::wstring NormalizeFolderPath(std::wstring_view input) {
     return full;
 }
 
+std::wstring AbsolutePath(std::wstring_view path) {
+    const std::wstring source(path);
+    if (source.empty()) {
+        return {};
+    }
+    const DWORD needed = GetFullPathNameW(source.c_str(), 0, nullptr, nullptr);
+    if (needed == 0) {
+        return {};
+    }
+    std::wstring full(needed, L'\0');
+    const DWORD length = GetFullPathNameW(source.c_str(), needed, full.data(), nullptr);
+    if (length == 0 || length >= needed) {
+        return {};
+    }
+    full.resize(length);
+    return full;
+}
+
 std::wstring_view FileNameOf(std::wstring_view path) {
     const std::size_t slash = path.find_last_of(L"\\/");
     return slash == std::wstring_view::npos ? path : path.substr(slash + 1);

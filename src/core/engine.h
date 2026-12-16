@@ -12,19 +12,24 @@
 
 #include "core/event_queue.h"
 #include "core/filters.h"
+#include "core/history.h"
 #include "core/known_folders.h"
 #include "core/log.h"
 #include "core/mover.h"
+#include "core/organize.h"
 #include "core/pending.h"
 #include "core/rules.h"
 #include "core/settings.h"
+#include "core/stability.h"
 #include "core/watcher.h"
 
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace tidy {
@@ -104,6 +109,25 @@ class Engine {
     // turns it off while one of its windows is open.
     void SetEfficiencyMode(bool enabled);
 
+    // History and undo (FR-H1 to FR-H3). Undo runs on the worker.
+    std::vector<HistoryEntry> RecentHistory(std::size_t count) const;
+    std::uint64_t MovedToday() const;
+    void Undo(std::uint64_t id);
+    void UndoLast();
+    void UndoSince(std::uint32_t minutes);
+    void ClearHistory();
+
+    // "Ask before moving" mode: matched files wait here for the user.
+    std::vector<PlannedMove> PendingApprovals() const;
+    void ApprovePending(); // moves them all (still checked for completeness)
+    void DismissPending(); // forgets them; the files stay where they are
+
+    // FR-D4: move a confirmed dry-run plan (each file is still checked for
+    // being complete and unlocked first).
+    void OrganizeNow(std::vector<PlannedMove> plan);
+    // Dry run with the current settings and rules (any thread).
+    OrganizePlan PlanExisting(const Settings& settings) const;
+
     EngineStats Stats() const;
     std::shared_ptr<const RuleSet> Rules() const;   // snapshot of the compiled rules
     std::vector<std::wstring> RuleProblems() const; // FR-R4: rules flagged as not working
@@ -154,9 +178,17 @@ class Engine {
     void ProcessFile(PendingFile& file);
     bool RefuseWatchedFolder(const std::wstring& path);
     void FlagRule(const CompiledRule& rule, const std::wstring& problem);
-    void OnMoved(const PendingFile& file, const CompiledRule& rule, const MoveResult& result);
+    void OnMoved(const std::wstring& from, const std::wstring& ruleName, std::uint64_t size,
+                 std::uint64_t lastEventQpc, const MoveResult& result, const CompiledRule* rule);
+    void OnUnmatched(const std::wstring& extension, const StableFile& info);
+    void AddApproval(PlannedMove move);
     void RememberMoved(const std::wstring& path);
     void PublishStatus();
+    void UndoNow(std::uint64_t id);
+    void MovePlanned(const PlannedMove& planned);
+    void RecordMove(const std::wstring& from, const MoveResult& result, const std::wstring& rule,
+                    std::uint64_t size);
+    bool IsRestored(std::uint32_t volume, std::uint64_t fileIndex) const;
 
     void Notify();
     std::uint64_t NowMs() const;

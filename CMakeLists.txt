@@ -68,21 +68,25 @@ configure_file(src/version.h.in ${CMAKE_BINARY_DIR}/generated/version.h @ONLY)
 # ---------------------------------------------------------------------------
 add_library(tidy_core STATIC
     src/core/cli.cpp
+    src/core/config.cpp
     src/core/defaults.cpp
     src/core/destination.cpp
     src/core/engine.cpp
     src/core/engine_pipeline.cpp
     src/core/event_queue.cpp
     src/core/filters.cpp
+    src/core/history.cpp
     src/core/json.cpp
     src/core/known_folders.cpp
     src/core/log.cpp
     src/core/mover.cpp
+    src/core/organize.cpp
     src/core/path.cpp
     src/core/paths.cpp
     src/core/pending.cpp
     src/core/rules.cpp
     src/core/scan.cpp
+    src/core/source_info.cpp
     src/core/stability.cpp
     src/core/text.cpp
     src/core/watcher.cpp)
@@ -126,19 +130,24 @@ if(TIDY_BUILD_TESTS)
     add_executable(tidy_tests
         tests/check.cpp
         tests/test_cli.cpp
+        tests/test_config.cpp
         tests/test_destination.cpp
         tests/test_engine.cpp
         tests/test_engine_move.cpp
+        tests/test_engine_undo.cpp
         tests/test_engine_watch.cpp
         tests/test_event_queue.cpp
         tests/test_filters.cpp
+        tests/test_history.cpp
         tests/test_json.cpp
         tests/test_log.cpp
         tests/test_mover.cpp
+        tests/test_organize.cpp
         tests/test_path.cpp
         tests/test_paths.cpp
         tests/test_pending.cpp
         tests/test_rules.cpp
+        tests/test_source_info.cpp
         tests/test_stability.cpp
         tests/test_text.cpp
         tests/test_watcher.cpp)
@@ -151,4 +160,10 @@ if(TIDY_BUILD_TESTS)
                 -Exe $<TARGET_FILE:tidy>)
     # Exit code 77: skipped because a real Tidy is already running in this session.
     set_tests_properties(single_instance PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+
+    add_test(NAME headless_move
+        COMMAND powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass
+                -File ${CMAKE_SOURCE_DIR}/tests/integration/headless_move.ps1
+                -Exe $<TARGET_FILE:tidy>)
+    set_tests_properties(headless_move PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
 endif()

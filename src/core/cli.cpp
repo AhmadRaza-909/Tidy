@@ -14,6 +14,14 @@ CommandLine ParseCommandLine(int argc, const wchar_t* const* argv) {
             result.headless = true;
         } else if (EqualsIgnoreCase(arg, L"--portable")) {
             result.portable = true;
+        } else if (EqualsIgnoreCase(arg, L"--no-throttle")) {
+            result.noThrottle = true;
+        } else if (EqualsIgnoreCase(arg, L"--config")) {
+            if (i + 1 < argc && argv[i + 1] != nullptr) {
+                result.configPath = argv[++i];
+            } else {
+                result.unknown.emplace_back(L"--config (missing path)");
+            }
         } else {
             result.unknown.emplace_back(arg);
         }

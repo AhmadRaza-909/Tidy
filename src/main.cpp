@@ -6,7 +6,10 @@
 #include <shellapi.h>
 
 #include "core/cli.h"
+#include "core/config.h"
+#include "core/defaults.h"
 #include "core/engine.h"
+#include "core/path.h"
 #include "core/log.h"
 #include "core/paths.h"
 #include "core/text.h"
@@ -64,7 +67,7 @@ void LogStartupMetrics() {
     tidy::LogInfo(kTag, message);
 }
 
-void OpenLog(const tidy::CommandLine& options) {
+std::wstring OpenLog(const tidy::CommandLine& options) {
     tidy::Logger& log = tidy::AppLog();
     log.SetMinLevel(options.verbose ? tidy::LogLevel::Debug : tidy::LogLevel::Info);
 
@@ -90,6 +93,32 @@ void OpenLog(const tidy::CommandLine& options) {
     for (const std::wstring& arg : options.unknown) {
         tidy::LogWarn(kTag, L"ignoring unknown command-line argument: " + arg);
     }
+    return error == ERROR_SUCCESS ? dataDir : std::wstring();
+}
+
+// SPEC.md section 7: config.json in the data folder, or --config <path>.
+tidy::ConfigLoad LoadSettings(const tidy::CommandLine& options, const std::wstring& dataDir,
+                              const tidy::KnownFolders& known, std::wstring& configPath) {
+    configPath = !options.configPath.empty() ? tidy::AbsolutePath(options.configPath)
+                 : dataDir.empty()           ? std::wstring()
+                                             : tidy::JoinPath(dataDir, L"config.json");
+    tidy::ConfigLoad loaded = configPath.empty() ? tidy::ConfigLoad{tidy::DefaultSettings(known)}
+                                                 : tidy::LoadConfig(configPath, known);
+    for (const std::wstring& warning : loaded.warnings) {
+        tidy::LogWarn(L"config", warning);
+    }
+    if (!configPath.empty() && (!loaded.existed || loaded.recovered)) {
+        // First run (or recovery): write the defaults so the file exists and
+        // can be edited. Nothing moves until setup is complete.
+        if (const unsigned long error = tidy::SaveConfig(configPath, loaded.settings);
+            error != ERROR_SUCCESS) {
+            std::wstring message = L"could not write " + configPath + L", error ";
+            tidy::AppendDecimal(message, error);
+            tidy::LogWarn(L"config", message);
+        }
+    }
+    tidy::LogInfo(L"config", (loaded.existed ? L"loaded " : L"first run, created ") + configPath);
+    return loaded;
 }
 
 } // namespace
@@ -109,13 +138,19 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int) {
         break;
     }
 
-    OpenLog(options);
+    const std::wstring dataDir = OpenLog(options);
     tidy::Logger& log = tidy::AppLog();
 
-    // M3 loads config.json here; until then nothing is watched.
-    tidy::Settings settings;
-    tidy::Engine engine(log);
-    if (const unsigned long error = engine.Start(settings); error != ERROR_SUCCESS) {
+    const tidy::KnownFolders known = tidy::KnownFolders::FromSystem();
+    std::wstring configPath;
+    tidy::ConfigLoad loaded = LoadSettings(options, dataDir, known, configPath);
+
+    tidy::EngineOptions engineOptions;
+    engineOptions.dataDir = dataDir;
+    engineOptions.throttle = !options.noThrottle;
+    engineOptions.knownFolders = known;
+    tidy::Engine engine(log, engineOptions);
+    if (const unsigned long error = engine.Start(loaded.settings); error != ERROR_SUCCESS) {
         std::wstring message = L"could not start the worker thread, error ";
         tidy::AppendDecimal(message, error);
         tidy::LogError(kTag, message);

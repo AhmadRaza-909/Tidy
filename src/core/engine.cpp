@@ -1,6 +1,7 @@
 #include "core/engine.h"
 
 #include "core/path.h"
+#include "core/paths.h"
 #include "core/scan.h"
 #include "core/text.h"
 
@@ -91,6 +92,9 @@ unsigned long Engine::Start(const Settings& settings) {
     fill(knownFolders_.music, system.music);
     protected_ = ProtectedLocations::FromSystem();
     cancelMoves_ = 0;
+    history_ = std::make_unique<History>(
+        options_.dataDir.empty() ? std::wstring() : JoinPath(options_.dataDir, L"history.jsonl"),
+        settings.historyLimit);
     if (const unsigned long error = watcher_.Start(); error != ERROR_SUCCESS) {
         Stop();
         return error;
@@ -98,6 +102,12 @@ unsigned long Engine::Start(const Settings& settings) {
 
     // The first command the worker runs: apply settings, open the folders.
     Post([this, initial = settings]() {
+        if (const std::size_t skipped = history_->Load(); skipped != 0) {
+            std::wstring message = L"history: skipped ";
+            AppendDecimal(message, skipped);
+            message += L" unreadable line(s)";
+            log_.Write(LogLevel::Warn, kTag, message);
+        }
         ApplyAllSettings(initial);
         std::wstring message = L"watching ";
         AppendDecimal(message, static_cast<std::uint64_t>(watcher_.ActiveWatches()));
@@ -134,6 +144,9 @@ void Engine::Stop(unsigned long timeoutMs) {
     }
     if (clean) {
         watcher_.Stop();
+        if (history_) {
+            history_->Sync();
+        }
         for (HANDLE* h : {&stop_, &commands_, &watching_, &timer_}) {
             if (*h != nullptr) {
                 CloseHandle(*h);
@@ -512,6 +525,10 @@ void Engine::ProcessDue() {
         ProcessReady(file);
     }
     due_.clear();
+    if (historyDirty_) {
+        history_->Sync(); // group commit: one flush per batch of moves
+        historyDirty_ = false;
+    }
 }
 
 void Engine::ProcessReady(PendingFile& file) {

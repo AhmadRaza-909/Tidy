@@ -24,6 +24,10 @@ std::wstring FromExtendedPath(std::wstring_view path);
 // "C:\"). Empty if the path is empty, relative or invalid.
 std::wstring NormalizeFolderPath(std::wstring_view path);
 
+// Absolute form of any path (relative paths are resolved against the current
+// directory), via GetFullPathNameW. Empty on failure.
+std::wstring AbsolutePath(std::wstring_view path);
+
 // "C:\a\b.txt" -> "b.txt"
 std::wstring_view FileNameOf(std::wstring_view path);
 // "C:\a\b.txt" -> "C:\a";  "C:\b.txt" -> "C:\"
