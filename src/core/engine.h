@@ -12,8 +12,11 @@
 
 #include "core/event_queue.h"
 #include "core/filters.h"
+#include "core/known_folders.h"
 #include "core/log.h"
+#include "core/mover.h"
 #include "core/pending.h"
+#include "core/rules.h"
 #include "core/settings.h"
 #include "core/watcher.h"
 
@@ -21,6 +24,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace tidy {
@@ -53,6 +57,16 @@ struct EngineOptions {
     EngineObserver* observer = nullptr;
     bool throttle = true;                  // EcoQoS + background mode (M6 benchmark can disable)
     std::uint32_t retryIntervalMs = 60000; // FR-W6: unavailable folders are retried this often
+    KnownFolders knownFolders;             // empty fields are resolved from the system
+};
+
+// Counters since Start (status line, tests, benchmarks).
+struct EngineStats {
+    std::uint64_t moved = 0;
+    std::uint64_t failed = 0;
+    std::uint64_t skippedDuplicates = 0;
+    std::uint64_t unmatched = 0;
+    std::uint64_t gaveUpInUse = 0;
 };
 
 struct FolderStatus {
@@ -89,6 +103,11 @@ class Engine {
     // Process-wide EcoQoS (execution speed throttling) on or off; the UI
     // turns it off while one of its windows is open.
     void SetEfficiencyMode(bool enabled);
+
+    EngineStats Stats() const;
+    std::shared_ptr<const RuleSet> Rules() const;   // snapshot of the compiled rules
+    std::vector<std::wstring> RuleProblems() const; // FR-R4: rules flagged as not working
+    const KnownFolders& KnownFolderPaths() const { return knownFolders_; }
 
     unsigned long WorkerThreadId() const { return threadId_; }
     unsigned long WatcherThreadId() const { return watcher_.ThreadId(); }
@@ -133,6 +152,11 @@ class Engine {
     bool IgnoreCandidate(std::wstring_view path);
     std::uint64_t NextPipelineDeadlineMs() const;
     void ProcessFile(PendingFile& file);
+    bool RefuseWatchedFolder(const std::wstring& path);
+    void FlagRule(const CompiledRule& rule, const std::wstring& problem);
+    void OnMoved(const PendingFile& file, const CompiledRule& rule, const MoveResult& result);
+    void RememberMoved(const std::wstring& path);
+    void PublishStatus();
 
     void Notify();
     std::uint64_t NowMs() const;
@@ -166,6 +190,14 @@ class Engine {
     std::vector<PendingFile> due_;
     std::uint64_t timerDeadlineMs_ = PendingSet::kNever;
     std::uint64_t qpcFrequency_ = 1;
+
+    KnownFolders knownFolders_; // set before the worker starts; read-only afterwards
+    ProtectedLocations protected_;
+    std::shared_ptr<const RuleSet> rules_; // written by the worker under statusLock_
+    std::unordered_map<std::wstring, std::uint64_t, PathKeyHash, PathKeyEqual> recentlyMoved_;
+    std::vector<std::wstring> ruleProblems_; // guarded by statusLock_
+    EngineStats stats_;                      // guarded by statusLock_
+    volatile long cancelMoves_ = 0;          // set by Stop(): aborts a cross-volume copy
 };
 
 } // namespace tidy

@@ -68,16 +68,22 @@ configure_file(src/version.h.in ${CMAKE_BINARY_DIR}/generated/version.h @ONLY)
 # ---------------------------------------------------------------------------
 add_library(tidy_core STATIC
     src/core/cli.cpp
+    src/core/defaults.cpp
+    src/core/destination.cpp
     src/core/engine.cpp
     src/core/engine_pipeline.cpp
     src/core/event_queue.cpp
     src/core/filters.cpp
     src/core/json.cpp
+    src/core/known_folders.cpp
     src/core/log.cpp
+    src/core/mover.cpp
     src/core/path.cpp
     src/core/paths.cpp
     src/core/pending.cpp
+    src/core/rules.cpp
     src/core/scan.cpp
+    src/core/stability.cpp
     src/core/text.cpp
     src/core/watcher.cpp)
 target_include_directories(tidy_core PUBLIC src ${CMAKE_BINARY_DIR}/generated)
@@ -120,15 +126,20 @@ if(TIDY_BUILD_TESTS)
     add_executable(tidy_tests
         tests/check.cpp
         tests/test_cli.cpp
+        tests/test_destination.cpp
         tests/test_engine.cpp
+        tests/test_engine_move.cpp
         tests/test_engine_watch.cpp
         tests/test_event_queue.cpp
         tests/test_filters.cpp
         tests/test_json.cpp
         tests/test_log.cpp
+        tests/test_mover.cpp
         tests/test_path.cpp
         tests/test_paths.cpp
         tests/test_pending.cpp
+        tests/test_rules.cpp
+        tests/test_stability.cpp
         tests/test_text.cpp
         tests/test_watcher.cpp)
     target_link_libraries(tidy_tests PRIVATE tidy_options tidy_core)

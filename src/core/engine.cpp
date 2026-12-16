@@ -75,6 +75,22 @@ unsigned long Engine::Start(const Settings& settings) {
     if (options_.throttle) {
         SetEfficiencyMode(true);
     }
+    // Resolved once: SHGetKnownFolderPath follows OneDrive/Group Policy redirection.
+    const KnownFolders system = KnownFolders::FromSystem();
+    knownFolders_ = options_.knownFolders;
+    auto fill = [](std::wstring& mine, const std::wstring& theirs) {
+        if (mine.empty()) {
+            mine = theirs;
+        }
+    };
+    fill(knownFolders_.downloads, system.downloads);
+    fill(knownFolders_.desktop, system.desktop);
+    fill(knownFolders_.documents, system.documents);
+    fill(knownFolders_.pictures, system.pictures);
+    fill(knownFolders_.videos, system.videos);
+    fill(knownFolders_.music, system.music);
+    protected_ = ProtectedLocations::FromSystem();
+    cancelMoves_ = 0;
     if (const unsigned long error = watcher_.Start(); error != ERROR_SUCCESS) {
         Stop();
         return error;
@@ -105,6 +121,7 @@ unsigned long Engine::Start(const Settings& settings) {
 void Engine::Stop(unsigned long timeoutMs) {
     bool clean = true;
     if (thread_ != nullptr) {
+        InterlockedExchange(&cancelMoves_, 1); // abort an in-flight cross-volume copy
         SetEvent(stop_);
         if (WaitForSingleObject(thread_, timeoutMs) == WAIT_OBJECT_0) {
             CloseHandle(thread_);
@@ -276,6 +293,9 @@ void Engine::ApplyFolders(const std::vector<WatchedFolder>& wanted) {
         const std::wstring path = NormalizeFolderPath(folder.path);
         if (path.empty()) {
             log_.Write(LogLevel::Warn, kTag, L"ignoring invalid watched folder: " + folder.path);
+            continue;
+        }
+        if (RefuseWatchedFolder(path)) {
             continue;
         }
         const bool duplicate = std::any_of(next.begin(), next.end(), [&](const FolderState& f) {

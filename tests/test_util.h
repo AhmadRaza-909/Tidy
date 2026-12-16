@@ -1,6 +1,7 @@
 // Helpers for tests that touch the real file system.
 #pragma once
 
+#include "core/path.h"
 #include "core/paths.h"
 #include "core/text.h"
 #include "core/win.h"
@@ -56,6 +57,32 @@ class TempDir {
     TempDir& operator=(const TempDir&) = delete;
 
     const std::wstring& Path() const { return path_; }
+
+    // Deletes a folder and everything below it (test cleanup; long-path safe).
+    static void RemoveTree(const std::wstring& dir) {
+        const std::wstring extended = tidy::ToExtendedPath(dir);
+        WIN32_FIND_DATAW data{};
+        const HANDLE find = FindFirstFileExW((extended + L"\\*").c_str(), FindExInfoBasic, &data,
+                                             FindExSearchNameMatch, nullptr, 0);
+        if (find != INVALID_HANDLE_VALUE) {
+            do {
+                const std::wstring_view name = data.cFileName;
+                if (name == L"." || name == L"..") {
+                    continue;
+                }
+                const std::wstring child = dir + L"\\" + std::wstring(name);
+                if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                    RemoveTree(child);
+                } else {
+                    const std::wstring childExtended = tidy::ToExtendedPath(child);
+                    SetFileAttributesW(childExtended.c_str(), FILE_ATTRIBUTE_NORMAL);
+                    DeleteFileW(childExtended.c_str());
+                }
+            } while (FindNextFileW(find, &data));
+            FindClose(find);
+        }
+        RemoveDirectoryW(extended.c_str());
+    }
     std::wstring File(std::wstring_view name) const { return tidy::JoinPath(path_, name); }
 
   private:
