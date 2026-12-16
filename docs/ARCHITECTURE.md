@@ -50,9 +50,10 @@ is work. The worker runs in `THREAD_MODE_BACKGROUND_BEGIN` (lowered resource
 priorities: very low I/O priority, low memory priority) and names itself `tidy-worker`
 for Process Explorer.
 
-Windows may add short-lived thread-pool threads of its own (the parallel DLL loader at
-startup, for example). They are not Tidy's and exit on their own; `tools/measure_idle.ps1`
-records the thread count at the start and end of the idle window.
+Windows adds short-lived thread-pool threads of its own (the parallel DLL loader at
+startup). They are not Tidy's and exit on their own; in the M0 CI measurement, 5 threads
+at startup became 2 within the 60 s idle window. `tools/measure_idle.ps1` lists every
+thread with its name and CPU cycles.
 
 ## Startup and shutdown
 

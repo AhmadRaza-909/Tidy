@@ -41,8 +41,15 @@ reaching deep idle states, and adds up to 100 ms of latency.
 
 **In Tidy:** each thread has exactly one blocking point. The UI thread blocks in
 `GetMessageW`, and the worker in `WaitForMultipleObjects({stop, logPending}, INFINITE)`
-(`src/core/engine.cpp`). The M0 CI measurement shows 0.0 ms of CPU time over a 60 s idle
-window (docs/BENCHMARKS.md).
+(`src/core/engine.cpp`).
+
+**Measuring it.** `QueryThreadCycleTime` reads a per-thread cycle counter that the
+kernel updates on every context switch. In the M0 CI measurement, both Tidy threads
+used exactly **0 cycles** in a 60 s idle window: the scheduler never ran them. The
+coarser `TotalProcessorTime` (what Task Manager uses) is charged per clock tick of about
+15.6 ms, and it reads 0.0 ms. The few hundred thousand cycles the whole process did use
+belong to Windows' own loader thread-pool threads, which exit after an idle timeout
+(docs/BENCHMARKS.md).
 
 ## 3. Events: auto-reset, manual-reset, and the lost wake-up (M0)
 

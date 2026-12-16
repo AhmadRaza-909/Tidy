@@ -9,11 +9,11 @@ section 10) must come from a real Windows 10/11 PC; see "How to measure" below.
 
 | Metric | Target | Latest | Where | Status |
 |---|---|---|---|---|
-| Idle CPU, window hidden | 0.0 % over 10 min | 0.0 ms CPU in 60 s (0.000 %) | CI, M0 | on track (10-min run pending, real PC) |
+| Idle CPU, window hidden | 0.0 % over 10 min | 0 cycles on Tidy's threads in 60 s | CI, M0 | on track (10-min run on a real PC pending) |
 | Idle private working set | ≤ 8 MB | 968 KB | CI, M0 | on track |
 | Memory with settings open | ≤ 25 MB | n/a | | M4 |
 | Executable size | ≤ 1 MB (2 MB hard) | 175.0 KB (179,200 bytes) | CI, M0 Release | on track |
-| Startup to watching | ≤ 100 ms | 20.6 ms to tray ready (not yet watching) | CI, M0 | on track; watching starts in M1 |
+| Startup to watching | ≤ 100 ms | 14.7 to 21.9 ms to tray ready (not yet watching) | CI, M0 | on track; watching starts in M1 |
 | Event to move (same volume) | quiet period + ≤ 50 ms | n/a | | M2 |
 | Burst of 1,000 files | no loss, < 15 % CPU, ≤ 10 MB growth | n/a | | M1/M2 |
 | Handles | constant | 123 at start and end of idle window | CI, M0 | constant |
@@ -21,34 +21,59 @@ section 10) must come from a real Windows 10/11 PC; see "How to measure" below.
 
 ## M0 baseline (CI)
 
-Run: GitHub Actions run `49897952838`, commit `a7dca55`, job "Release", 2026-12-16.
+Run: GitHub Actions run `49900201047`, commit `08b203e`, job "Release", 2026-12-16.
 MSVC 19.44.35230 (VS 2022 17.14), Release (`/O2 /GL /LTCG /MT`).
 Method: `tools/measure_idle.ps1 -Seconds 60` (5 s settle, then 60 s with no activity).
 
 | Metric | Value |
 |---|---|
 | Executable size | 179,200 bytes (175.0 KB) |
-| Startup to ready (process creation to tray icon up) | 20.6 ms |
-| CPU time used in 60 s idle window | 0.0 ms (0.000 % of one core) |
+| Startup to ready (process creation to tray icon up) | 20.4 ms |
+| CPU cycles, whole process, 60 s idle window | 679,142 |
+| CPU cycles on Tidy's two threads (UI, `tidy-worker`) | 0 and 0 |
+| CPU time, tick-sampled (`TotalProcessorTime`) | 0.0 ms (0.000 % of one core) |
 | Private working set | 968 KB |
-| Working set (including shared DLL pages) | 6,976 KB |
+| Working set (including shared DLL pages) | 7,032 KB at startup (from the `ready:` line) |
 | Private bytes (commit) | 1,352 KB |
 | Handles, start / end of window | 123 / 123 |
 | Threads, start / end of window | 5 / 2 |
 
-Startup time from the integration test runs: 18.3 ms and 20.6 ms (Release), 21.6 ms (Debug).
+Per-thread cycles in the idle window (`QueryThreadCycleTime`):
+
+| Thread | Name | Cycles in window | Present |
+|---|---|---|---|
+| 7120 | (UI thread, unnamed) | 0 | start and end |
+| 5404 | tidy-worker | 0 | start and end |
+| 1264, 2852, 7824 | (Windows thread-pool threads) | exited during the window | start only |
+
+**Reading the idle numbers.** Tidy's UI thread and worker did not execute a single
+instruction during the 60 seconds: both stayed blocked in `GetMessageW` and
+`WaitForMultipleObjects`. The whole-process figure (about 0.7 million cycles, roughly
+0.2 ms on a 3 GHz core) therefore belongs to the three thread-pool threads that the
+Windows loader created at startup and that exited during the window. The same pattern
+shows in three consecutive runs (512,928, 830,570 and 679,142 cycles). The tick-sampled
+CPU time used by Task Manager and `typeperf` shows 0.0 ms.
+
+**Startup.** Ready times measured from process creation, across the M0 CI runs: 14.7,
+15.2, 17.6, 18.3, 20.4, 20.6, 21.9 ms (Release) and 21.6, 22.7 ms (Debug). This covers
+image loading, DLL initialization, CRT startup, creating the log, the worker thread and
+the window, and adding the tray icon.
+
+**Second launch (single instance).** The second `tidy.exe` lived 7.1 ms from process
+creation to exit, kernel timestamps (Debug: 7.5 ms). In that time it found the mutex,
+waited on the ready event, found the window and posted the request. The first instance
+logged the request about 100 ms after the second launch started. That delay is the test
+harness starting the process, which `Process.Start` adds.
 
 Notes:
-- **Threads 5 then 2.** At startup Windows' parallel DLL loader runs a few thread-pool
-  threads of its own; they exit after they have been idle for a while. After the window,
-  only Tidy's UI thread and `tidy-worker` remain.
-- **Handles (123).** Most of them belong to system DLLs (user32, shell32, combase): window
+- **Handles (123).** Most belong to system DLLs (user32, shell32, combase): window
   station, desktop, registry keys, ALPC ports. Tidy's own objects are listed in
   docs/ARCHITECTURE.md. What matters for the budget is that the count stays constant.
 - **Imports** (`dumpbin /imports`): KERNEL32 100 functions, USER32 25, SHELL32 3,
   COMCTL32 1, ole32 1. No CRT DLL (`/MT`). `tidy_tests.exe` (core only) imports KERNEL32,
   SHELL32 and ole32, and no USER32.
 - The Debug build (`/MTd`, no optimization) is 1,848,832 bytes. It is not size-gated.
+- The CI artifact `tidy-exe` (zipped `tidy.exe`) is 79,586 bytes.
 
 ## How to measure on a real PC
 
@@ -56,7 +81,7 @@ Notes:
 2. Close any running Tidy, then run
    `.\tools\measure_idle.ps1 -Exe build\release\bin\tidy.exe -Seconds 600` for the
    10-minute idle figure. Leave the PC idle during the run.
-3. Paste the printed table into a new section here with the machine (CPU, RAM, disk,
+3. Paste the printed tables into a new section here with the machine (CPU, RAM, disk,
    Windows build) and the commit hash.
 
 Planned benchmark sections (SPEC.md section 10): event-to-move latency p50/p95/p99 for
