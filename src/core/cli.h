@@ -7,9 +7,11 @@
 namespace tidy {
 
 struct CommandLine {
-    bool verbose = false;  // --verbose: debug-level logging
-    bool headless = false; // --headless: run the engine without a tray icon
-    bool portable = false; // --portable: keep data next to tidy.exe instead of %APPDATA%\Tidy
+    bool verbose = false;    // --verbose: debug-level logging
+    bool headless = false;   // --headless: run the engine without a tray icon
+    bool portable = false;   // --portable: keep data next to tidy.exe instead of %APPDATA%\Tidy
+    std::wstring configPath; // --config <path>: use this config.json
+    bool noThrottle = false; // --no-throttle: benchmark aid, disables EcoQoS and background mode
     std::vector<std::wstring> unknown; // arguments Tidy does not recognize; logged and ignored
 };
 

@@ -228,8 +228,12 @@ class Engine {
     std::shared_ptr<const RuleSet> rules_; // written by the worker under statusLock_
     std::unordered_map<std::wstring, std::uint64_t, PathKeyHash, PathKeyEqual> recentlyMoved_;
     std::vector<std::wstring> ruleProblems_; // guarded by statusLock_
+    std::vector<PlannedMove> approvals_;     // guarded by statusLock_
     EngineStats stats_;                      // guarded by statusLock_
     volatile long cancelMoves_ = 0;          // set by Stop(): aborts a cross-volume copy
+    std::unique_ptr<History> history_;       // internally synchronized
+    std::set<std::pair<std::uint32_t, std::uint64_t>> restored_; // files put back by undo (worker)
+    bool historyDirty_ = false; // worker: Sync() at the end of the batch
 };
 
 } // namespace tidy
