@@ -21,8 +21,9 @@ std::string Dump(const Value& v) {
 
 TIDY_TEST(Json_ParsesAllValueTypes) {
     Value v;
-    REQUIRE(Parse(
-        R"({"n":null,"t":true,"f":false,"i":-42,"d":1.5,"e":2e3,"s":"x","a":[1,[2]],"o":{}})", v));
+    const std::string_view text =
+        R"({"n":null,"t":true,"f":false,"i":-42,"d":1.5,"e":2e3,"s":"x","a":[1,[2]],"o":{}})";
+    REQUIRE(Parse(text, v));
     REQUIRE(v.IsObject());
     CHECK(v.Find(L"n")->IsNull());
     CHECK(v.Find(L"t")->AsBool());
@@ -48,7 +49,11 @@ TIDY_TEST(Json_KeepsKeyOrderAndRoundTrips) {
 
 TIDY_TEST(Json_StringsAndEscapes) {
     Value v;
-    REQUIRE(Parse(R"(["a\"b\\c\/d\n\t", "\u00e9", "caf\u00c3\u00a9", "C:\\Users\\x"])", v));
+    // Raw strings stay outside CHECK/REQUIRE: MSVC's traditional preprocessor
+    // mis-tokenizes \" inside a raw string that is a macro argument.
+    const std::string_view text =
+        R"(["a\"b\\c\/d\n\t", "\u00e9", "caf\u00c3\u00a9", "C:\\Users\\x"])";
+    REQUIRE(Parse(text, v));
     CHECK(v.Items()[0].AsString() == L"a\"b\\c/d\n\t");
     CHECK(v.Items()[1].AsString() == L"\u00e9");
     CHECK(v.Items()[3].AsString() == L"C:\\Users\\x");
