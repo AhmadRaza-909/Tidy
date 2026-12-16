@@ -89,7 +89,9 @@ function Wait-TidyLog {
 function Get-TidyWindow {
     <# Returns the hidden tray window of the given process, or [IntPtr]::Zero. #>
     param([Parameter(Mandatory = $true)][System.Diagnostics.Process]$Process)
-    $hwnd = [TidyNative]::FindWindowW($script:TidyWindowClass, $null)
+    # [NullString]::Value, not $null: PowerShell turns $null into "" for .NET
+    # string parameters, and FindWindowW would then look for an empty title.
+    $hwnd = [TidyNative]::FindWindowW($script:TidyWindowClass, [NullString]::Value)
     if ($hwnd -eq [IntPtr]::Zero) { return [IntPtr]::Zero }
     [uint32]$owner = 0
     $null = [TidyNative]::GetWindowThreadProcessId($hwnd, [ref]$owner)
