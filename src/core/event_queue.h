@@ -22,12 +22,23 @@ enum class EventKind : std::uint16_t {
     FolderFailed = 2, // the watch ended (folder deleted, drive removed, ...)
 };
 
+// File facts that came with a change notification (ReadDirectoryChangesExW
+// extended information) or a directory listing. They save the worker one
+// metadata query per file (the "size and time at the last event" snapshot).
+struct EventInfo {
+    bool valid = false;
+    std::uint64_t size = 0;
+    std::uint64_t lastWrite = 0; // FILETIME as integer
+    std::uint32_t attributes = 0;
+};
+
 struct RawEvent {
     std::uint32_t folderId = 0;
     EventKind kind = EventKind::Candidate;
     std::uint32_t detail = 0;   // Win32 error code for FolderFailed
     std::uint64_t qpcTicks = 0; // QueryPerformanceCounter when the watcher saw it
     std::wstring_view path;     // full path (Candidate) or folder path; valid during Drain only
+    EventInfo info;             // Candidate only; info.valid is false if unknown
 };
 
 class EventQueue {
@@ -42,7 +53,7 @@ class EventQueue {
     // Producer side. The record's path is dir + '\' + name (or just dir when
     // name is empty). Never blocks on I/O and never logs.
     void Push(std::uint32_t folderId, EventKind kind, std::uint32_t detail, std::uint64_t qpc,
-              std::wstring_view dir, std::wstring_view name);
+              std::wstring_view dir, std::wstring_view name, const EventInfo& info = {});
 
     // Auto-reset event, signaled when the queue goes from empty to non-empty.
     HANDLE ReadyEvent() const { return ready_; }

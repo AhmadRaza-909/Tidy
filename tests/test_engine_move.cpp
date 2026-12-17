@@ -40,7 +40,8 @@ struct Fixture {
     std::unique_ptr<Engine> engine;
 
     explicit Fixture(std::uint32_t quietMs = 300, bool setupComplete = true,
-                     std::wstring destination = L"", bool recursive = false) {
+                     std::wstring destination = L"", bool recursive = false,
+                     bool throttle = false) {
         in = temp.File(L"in");
         out = temp.File(L"out");
         CreateDirectoryW(in.c_str(), nullptr);
@@ -57,7 +58,7 @@ struct Fixture {
         s.quietPeriodMs = quietMs;
         s.setupComplete = setupComplete;
         EngineOptions options;
-        options.throttle = false;
+        options.throttle = throttle;
         engine = std::make_unique<Engine>(log, options);
         engine->Start(s);
         engine->WaitUntilWatching(5000);
@@ -243,4 +244,42 @@ TIDY_TEST(EngineMove_BurstOf1000FilesIsOrganized) {
             1024);
     CHECK(present == 1000);
     CHECK(f.engine->Stats().failed == 0);
+}
+
+TIDY_TEST(EngineMove_ThrottledBurstIsPacedAndComplete) {
+    // With throttling (the default in tidy.exe), the worker uses at most 10 ms
+    // of CPU per 100 ms window (D-069): a large batch is spread out, and every
+    // file still moves, once.
+    // Files created while paused are found together by the rescan on resume,
+    // so they form one batch.
+    Fixture f(200, true, L"", false, true);
+    constexpr int kFiles = 600;
+    f.engine->Pause(0);
+    for (int i = 0; i < 100 && !f.engine->Status().paused; ++i) {
+        Sleep(10);
+    }
+    REQUIRE(f.engine->Status().paused);
+    for (int i = 0; i < kFiles; ++i) {
+        std::wstring name = f.in + L"\\paced-";
+        AppendDecimal(name, static_cast<std::uint64_t>(i), 3);
+        name += L".txt";
+        Write(name, "paced");
+    }
+    f.engine->Resume();
+    REQUIRE(f.WaitMoved(kFiles, 120000));
+    Sleep(300);
+    int present = 0;
+    for (int i = 0; i < kFiles; ++i) {
+        std::wstring name = f.out + L"\\paced-";
+        AppendDecimal(name, static_cast<std::uint64_t>(i), 3);
+        name += L".txt";
+        present += Exists(name) ? 1 : 0;
+    }
+    const EngineStats stats = f.engine->Stats();
+    std::wstring message = L"throttled batch of 600: pauses ";
+    AppendDecimal(message, stats.burstPauses);
+    std::fwprintf(stdout, L"    %ls\n", message.c_str());
+    CHECK(present == kFiles);
+    CHECK(stats.moved == static_cast<std::uint64_t>(kFiles) && stats.failed == 0);
+    CHECK(stats.burstPauses > 0);
 }

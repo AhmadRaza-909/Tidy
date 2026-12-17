@@ -2,6 +2,7 @@
 
 #include "core/path.h"
 #include "core/paths.h"
+#include "core/priority.h"
 #include "core/scan.h"
 #include "core/text.h"
 
@@ -13,6 +14,37 @@ namespace tidy {
 namespace {
 
 constexpr wchar_t kTag[] = L"engine";
+
+// Burst pacing (D-069): with throttling on, the worker may use at most
+// kBudgetMs of CPU time in every kWindowMs window, measured with its exact
+// cycle counter (QueryThreadCycleTime). When the budget is used up, files
+// that are due wait on the waitable timer until the window ends. With the
+// watcher thread's share on top, Tidy then stays under 15 % of one core
+// during a burst, while a single file, or files arriving one at a time,
+// never wait. Waiting for the disk does not count against the budget.
+constexpr std::uint64_t kBudgetMs = 10;
+constexpr std::uint64_t kWindowMs = 100;
+
+std::uint64_t ThreadCycles() {
+    ULONG64 cycles = 0;
+    QueryThreadCycleTime(GetCurrentThread(), &cycles);
+    return cycles;
+}
+
+// Cycle counter rate. On current processors the counter behind
+// QueryThreadCycleTime ticks at the nominal clock rate, which Windows records
+// at boot under CentralProcessor\0 "~MHz". 2 GHz if unknown (a smaller,
+// stricter budget on faster processors).
+std::uint64_t CyclesPerMs() {
+    DWORD mhz = 0;
+    DWORD size = sizeof(mhz);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+                     L"~MHz", RRF_RT_REG_DWORD, nullptr, &mhz, &size) != ERROR_SUCCESS ||
+        mhz < 100) {
+        mhz = 2000;
+    }
+    return static_cast<std::uint64_t>(mhz) * 1000;
+}
 
 std::uint64_t Qpc() {
     LARGE_INTEGER now{};
@@ -61,11 +93,16 @@ unsigned long Engine::Start(const Settings& settings) {
     LARGE_INTEGER frequency{};
     QueryPerformanceFrequency(&frequency);
     qpcFrequency_ = static_cast<std::uint64_t>(frequency.QuadPart);
+    budgetCycles_ = kBudgetMs * CyclesPerMs();
 
     stop_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     commands_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     watching_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     // A synchronization (auto-reset) waitable timer: the worker's only clock.
+    // Default resolution on purpose: it may fire up to one clock tick
+    // (15.6 ms) late, which the latency budget allows; a high-resolution
+    // timer would raise the clock interrupt rate during every quiet period
+    // (D-064).
     timer_ = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
     if (stop_ == nullptr || commands_ == nullptr || watching_ == nullptr || timer_ == nullptr ||
         log_.PendingEvent() == nullptr || queue_.ReadyEvent() == nullptr) {
@@ -186,6 +223,8 @@ void Engine::LogSessionSummary() {
     AppendDecimal(message, s.gaveUpInUse);
     message += L", overflows ";
     AppendDecimal(message, s.overflows);
+    message += L", burst pauses ";
+    AppendDecimal(message, s.burstPauses);
     message += L", events dropped ";
     AppendDecimal(message, queue_.DroppedEvents());
     // Read after the worker has been joined, so the worker-only counters are final.
@@ -210,7 +249,11 @@ void Engine::LogSessionSummary() {
     AppendDecimal(message, ms(stageTimes_.notify));
     message += L"; history WriteFile ";
     AppendDecimal(message, history_ ? ms(history_->WriteTicks()) : 0);
-    message += L')';
+    message += L"), shell ";
+    AppendDecimal(message, ms(stageTimes_.shell));
+    message += L" (";
+    AppendDecimal(message, shell_.Sent());
+    message += L" notifications)";
     message += L", flush ";
     AppendDecimal(message, ms(stageTimes_.flush));
     log_.Write(LogLevel::Info, kTag, message);
@@ -284,6 +327,7 @@ void Engine::Run() noexcept {
         if (result == WAIT_OBJECT_0) {
             break;
         }
+        BeginWork();
         switch (result) {
         case WAIT_OBJECT_0 + 1:
             RunCommands();
@@ -303,10 +347,51 @@ void Engine::Run() noexcept {
         }
         RetryDueFolders(false);
         ProcessDue();
-        log_.Flush();
+        const std::uint64_t shellStart = Qpc();
+        shell_.Flush(); // Explorer hears about this iteration's moves
+        stageTimes_.shell += Qpc() - shellStart;
+        {
+            NormalPriorityScope io(options_.throttle); // Tidy's own log, not user files
+            log_.Flush();
+        }
+        EndWork();
     }
+    shell_.Flush();
     log_.Write(LogLevel::Debug, kTag, L"worker thread stopping");
     log_.Flush();
+}
+
+void Engine::BeginWork() {
+    workStartCycles_ = ThreadCycles();
+    const std::uint64_t now = NowMs();
+    if (now - paceWindowStartMs_ >= kWindowMs) {
+        paceWindowStartMs_ = now; // a new window with a full budget
+        paceWorkCycles_ = 0;
+    }
+}
+
+void Engine::EndWork() {
+    paceWorkCycles_ += ThreadCycles() - workStartCycles_;
+    workStartCycles_ = 0;
+    if (options_.throttle && BudgetUsed() &&
+        pending_.NextDueMs() < paceWindowStartMs_ + kWindowMs) {
+        RestUntilNextWindow(); // files are due before the window ends: they wait for the next
+    }
+}
+
+void Engine::RestUntilNextWindow() {
+    const std::uint64_t resume = paceWindowStartMs_ + kWindowMs;
+    if (resume > paceResumeMs_ && resume > NowMs()) {
+        paceResumeMs_ = resume;
+        AcquireSRWLockExclusive(&statusLock_);
+        ++stats_.burstPauses;
+        ReleaseSRWLockExclusive(&statusLock_);
+    }
+}
+
+bool Engine::BudgetUsed() const {
+    const std::uint64_t current = workStartCycles_ != 0 ? ThreadCycles() - workStartCycles_ : 0;
+    return paceWorkCycles_ + current >= budgetCycles_;
 }
 
 void Engine::RunCommands() {
@@ -322,6 +407,9 @@ void Engine::RunCommands() {
 void Engine::ArmTimer() {
     // While paused, pending files keep their place but must not wake the worker.
     std::uint64_t deadline = paused_ ? PendingSet::kNever : pending_.NextDueMs();
+    if (deadline != PendingSet::kNever && options_.throttle) {
+        deadline = std::max(deadline, paceResumeMs_); // burst pacing: wait for the next window
+    }
     for (const FolderState& folder : folders_) {
         if (!folder.available) {
             deadline = std::min(deadline, folder.retryAtMs);
@@ -482,7 +570,12 @@ void Engine::Rescan(const FolderState& folder, std::uint64_t sinceFileTime) {
     const unsigned long error =
         ForEachFile(folder.path, folder.config.recursive, [&](const ScannedFile& file) {
             if (std::max(file.creationTime, file.lastWriteTime) >= threshold) {
-                OnCandidate(file.path, id, qpc);
+                EventInfo info;
+                info.valid = true;
+                info.size = file.size;
+                info.lastWrite = file.lastWriteTime;
+                info.attributes = file.attributes;
+                OnCandidate(file.path, id, qpc, info);
                 ++count;
             }
             return true;
@@ -527,7 +620,7 @@ void Engine::DrainEvents() {
     queue_.Drain([&](const RawEvent& event) {
         switch (event.kind) {
         case EventKind::Candidate:
-            OnCandidate(event.path, event.folderId, event.qpcTicks);
+            OnCandidate(event.path, event.folderId, event.qpcTicks, event.info);
             break;
         case EventKind::Overflow:
             if (FolderState* folder = FindFolder(event.folderId); folder && folder->available) {
@@ -547,8 +640,12 @@ void Engine::DrainEvents() {
     const std::uint64_t snapshotStart = Qpc();
     stageTimes_.drain += snapshotStart - drainStart;
     // Size and time at the latest event: the first of the two checks FR-S3
-    // asks for. One metadata query per touched path per batch, not per event.
+    // asks for. Usually the event itself carried them (extended records);
+    // otherwise one metadata query per touched path per batch, not per event.
     for (PendingFile* file : touched_) {
+        if (file->snapshotFromEvent) {
+            continue;
+        }
         WIN32_FILE_ATTRIBUTE_DATA data{};
         const std::wstring extended = ToExtendedPath(file->path);
         file->hasSnapshot =
@@ -568,10 +665,14 @@ void Engine::DrainEvents() {
     }
 }
 
-void Engine::OnCandidate(std::wstring_view path, std::uint32_t folderId, std::uint64_t qpc) {
+void Engine::OnCandidate(std::wstring_view path, std::uint32_t folderId, std::uint64_t qpc,
+                         const EventInfo& info) {
     FolderState* folder = FindFolder(folderId);
     if (folder == nullptr || !folder->available) {
         return;
+    }
+    if (info.valid && (info.attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        return; // FR-S4: folders are never organized (recursive watches report them)
     }
     const std::wstring_view name = FileNameOf(path);
     if (IsTemporaryName(name) || (settings_.skipShortcuts && IsShortcutName(name)) ||
@@ -579,6 +680,12 @@ void Engine::OnCandidate(std::wstring_view path, std::uint32_t folderId, std::ui
         return;
     }
     PendingFile& file = pending_.Touch(path, folderId, NowMs(), settings_.quietPeriodMs, qpc);
+    file.snapshotFromEvent = info.valid;
+    if (info.valid) {
+        file.hasSnapshot = true;
+        file.size = info.size;
+        file.lastWrite = info.lastWrite;
+    }
     if (file.batch != batch_) {
         file.batch = batch_;
         touched_.push_back(&file);
@@ -595,15 +702,28 @@ void Engine::ProcessDue() {
     if (paused_) {
         return;
     }
+    if (options_.throttle && NowMs() < paceResumeMs_) {
+        return; // burst pacing: this window's budget is used up
+    }
     due_.clear();
     pending_.TakeDue(NowMs() + 1, due_);
-    for (PendingFile& file : due_) {
+    for (std::size_t i = 0; i < due_.size(); ++i) {
         if (WaitForSingleObject(stop_, 0) == WAIT_OBJECT_0) {
             return; // shutting down; the rest is dropped (nothing was touched yet)
         }
-        ProcessReady(file);
+        if (options_.throttle && i > 0 && BudgetUsed()) {
+            // Budget used up: the rest of the batch keeps its place and
+            // continues in the next window (ArmTimer programs the timer).
+            RestUntilNextWindow();
+            for (std::size_t j = i; j < due_.size(); ++j) {
+                pending_.Reschedule(std::move(due_[j]), paceResumeMs_);
+            }
+            break;
+        }
+        ProcessReady(due_[i]);
     }
     due_.clear();
+    NormalPriorityScope io(options_.throttle && (historyDirty_ || statsDirty_));
     if (historyDirty_) {
         const std::uint64_t flushStart = Qpc();
         history_->Sync(); // group commit: one flush per batch of moves

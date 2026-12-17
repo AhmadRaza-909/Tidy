@@ -44,6 +44,23 @@ TIDY_TEST(EventQueue_DeliversRecordsInOrderWithFullPaths) {
     CHECK(DrainAll(queue).empty());
 }
 
+TIDY_TEST(EventQueue_CarriesFileInfo) {
+    EventQueue queue;
+    tidy::EventInfo info;
+    info.valid = true;
+    info.size = 0x1234567890ull;
+    info.lastWrite = 0x01DB2C3D4E5F6071ull;
+    info.attributes = FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_READONLY;
+    queue.Push(2, EventKind::Candidate, 0, 5, L"C:\\Down", L"with-info.bin", info);
+    queue.Push(2, EventKind::Candidate, 0, 6, L"C:\\Down", L"without-info.bin");
+    std::vector<tidy::EventInfo> infos;
+    queue.Drain([&](const RawEvent& e) { infos.push_back(e.info); });
+    REQUIRE(infos.size() == 2);
+    CHECK(infos[0].valid && infos[0].size == info.size && infos[0].lastWrite == info.lastWrite);
+    CHECK(infos[0].attributes == info.attributes);
+    CHECK(!infos[1].valid);
+}
+
 TIDY_TEST(EventQueue_SignalsOnlyOnEmptyToNonEmpty) {
     EventQueue queue;
     CHECK(WaitForSingleObject(queue.ReadyEvent(), 0) == WAIT_TIMEOUT);

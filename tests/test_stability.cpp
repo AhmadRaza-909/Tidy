@@ -85,6 +85,18 @@ TIDY_TEST(Stability_PartialDownloadSiblingMeansInUse) {
     CHECK(CheckReady(path, SnapshotOf(path), info, error) == Readiness::Ready);
 }
 
+TIDY_TEST(Stability_NonEmptyFileIsNotAPlaceholder) {
+    // A completed file whose name also has a stale ".part" next to it (an
+    // interrupted earlier download) has data, so it cannot be a placeholder.
+    TempDir temp;
+    const std::wstring path = temp.File(L"report.pdf");
+    Write(path, "complete content");
+    Write(path + L".part", "old interrupted download");
+    StableFile info;
+    unsigned long error = 0;
+    CHECK(CheckReady(path, SnapshotOf(path), info, error) == Readiness::Ready);
+}
+
 TIDY_TEST(Stability_SkipsDirectoriesHiddenAndSystemFiles) {
     TempDir temp;
     const std::wstring dir = temp.File(L"folder");

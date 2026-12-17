@@ -1,0 +1,41 @@
+{
+  "watchers": {
+    "title": "Detection latency: Tidy vs Python watchdog vs 1 s polling",
+    "subtitle": "200 files, one every 50 ms; run 50144479774 (CI VM, AMD EPYC 9V74)",
+    "unit": "ms from file creation to notification", "log": true,
+    "labels": ["Tidy (IOCP)", "watchdog, timeout 1 s", "watchdog, timeout 0.05 s", "polling every 1 s"],
+    "series": [{"name": "p50", "values": [0.2, 517.3, 62.8, 515.9]},
+               {"name": "p95", "values": [7.1, 1001.6, 63.1, 952.1]}]
+  },
+  "watchers-idle": {
+    "title": "Idle cost of each watcher (20 s, no files)",
+    "subtitle": "Exact CPU cycles of the whole process (QueryProcessCycleTime); run 50144479774",
+    "unit": "million CPU cycles in 20 s",
+    "labels": ["Tidy (IOCP)", "watchdog, timeout 1 s", "watchdog, timeout 0.05 s", "polling every 1 s"],
+    "series": [{"name": "cycles", "values": [0, 4.68, 59.43, 10.30]}]
+  },
+  "move-size": {
+    "title": "Same-volume rename vs cross-volume copy, by file size",
+    "subtitle": "Tidy's mover, median of 3; C: to D: on the CI VM; run 50144479774",
+    "unit": "ms", "log": true,
+    "labels": ["1 MB", "100 MB", "1,024 MB"],
+    "series": [{"name": "same volume (rename)", "values": [0.193, 0.235, 0.274]},
+               {"name": "other volume (copy + delete)", "values": [1.1, 400.9, 4099.5]}]
+  },
+  "burst-cpu": {
+    "title": "Burst of 1,000 files: Tidy's CPU while it had work",
+    "subtitle": "Cycle counters; default = EcoQoS + background mode + pacing; run 50144479774",
+    "unit": "% of one core",
+    "labels": ["default", "--no-throttle"],
+    "series": [{"name": "CPU", "values": [12.5, 56.7]}],
+    "target": {"value": 15, "label": "15 % target"}
+  },
+  "memory": {
+    "title": "Private working set (Task Manager \"Memory\")",
+    "subtitle": "10-minute idle runs; run 50144479774",
+    "unit": "KB",
+    "labels": ["idle, window hidden", "settings window open", "after closing settings"],
+    "series": [{"name": "KB", "values": [1184, 1636, 432]}],
+    "target": {"value": 8192, "label": "8 MB idle target"}
+  }
+}

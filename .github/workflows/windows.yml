@@ -84,7 +84,7 @@ jobs:
           Write-Host "OS: $($os.Caption) $($os.Version)"
           ./bin/tidy_tests.exe
           if ($LASTEXITCODE -ne 0) { throw "tidy_tests failed with exit code $LASTEXITCODE" }
-          foreach ($test in 'single_instance', 'headless_move', 'ui_smoke') {
+          foreach ($test in 'single_instance', 'headless_move', 'ui_smoke', 'shell_notify') {
             Write-Host "--- $test"
             powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "tests/integration/$test.ps1" -Exe bin/tidy.exe
             if ($LASTEXITCODE -ne 0) { throw "$test failed with exit code $LASTEXITCODE" }
@@ -150,6 +150,35 @@ jobs:
       - name: 2c. Burst of 1,000 files with --no-throttle (A/B for background mode)
         if: success() || failure()
         run: ./tools/bench_burst.ps1 -Exe build/release/bin/tidy.exe -Files 1000 -TidyArgs --no-throttle
+
+      - name: 2d. File-system call floor per small file (same machine)
+        if: success() || failure()
+        run: |
+          $json = & build/release/bin/tidy_bench_move.exe --floor $env:TEMP 1000
+          if ($LASTEXITCODE -ne 0) { throw "tidy_bench_move --floor failed with exit code $LASTEXITCODE" }
+          Write-Host $json
+          $r = $json | ConvertFrom-Json
+          $text = ('| Call (per file, 1,000 files) | Time |' + "`n" + '|---|---|' + "`n" +
+                   ('| GetFileAttributesExW | {0} us |' -f $r.attributes_us) + "`n" +
+                   ('| CreateFileW (share mode 0) + GetFileInformationByHandle + CloseHandle | {0} us |' -f $r.exclusive_open_us) + "`n" +
+                   ('| MoveFileExW (same volume) | {0} us |' -f $r.rename_us) + "`n" +
+                   ('| Total | {0} us ({1:N0} cycles) |' -f $r.total_us, $r.cycles_per_file))
+          Write-Host $text
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### File-system call floor`n`n$text`n"
+
+      - name: 2e. Cost of telling Explorer about one move (SHChangeNotify)
+        if: success() || failure()
+        run: |
+          $json = & build/release/bin/tidy_bench_move.exe --shell $env:TEMP 500
+          if ($LASTEXITCODE -ne 0) { throw "tidy_bench_move --shell failed with exit code $LASTEXITCODE" }
+          Write-Host $json
+          $r = $json | ConvertFrom-Json
+          $text = ('| Notification per move (500 moves) | Time |' + "`n" + '|---|---|' + "`n" +
+                   ('| SHCNE_DELETE + SHCNE_CREATE | {0} us |' -f $r.delete_create_us) + "`n" +
+                   ('| SHCNE_RENAMEITEM | {0} us |' -f $r.renameitem_us) + "`n" +
+                   ('| SHCNE_UPDATEDIR (folder) | {0} us |' -f $r.updatedir_us))
+          Write-Host $text
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Shell notification cost`n`n$text`n"
 
       - name: 2b. 1,000 files, one every 20 ms
         if: success() || failure()

@@ -72,6 +72,12 @@ Readiness CheckReady(const std::wstring& path, const FileSnapshot& atLastEvent, 
         return Readiness::Changed; // written between the two calls
     }
 
+    // Firefox reserves the final name with an empty placeholder while the
+    // data goes into "<name>.part" (D-029). Only an empty file can be such a
+    // placeholder, so non-empty files skip the four extra lookups (D-063).
+    if (out.size != 0) {
+        return Readiness::Ready;
+    }
     for (const std::wstring_view suffix : PartialDownloadSuffixes()) {
         std::wstring sibling = extended;
         sibling.append(suffix);

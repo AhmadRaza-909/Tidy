@@ -21,10 +21,11 @@ struct PendingFile {
     std::uint64_t dueMs = 0;         // GetTickCount64 time when it may be checked
     std::uint64_t firstEventQpc = 0; // first event of this burst (latency measurement)
     std::uint64_t lastEventQpc = 0;
-    std::uint32_t events = 0;   // raw events coalesced into this entry
-    std::uint32_t attempts = 0; // "in use" retries so far (FR-S3 backoff)
-    std::uint32_t batch = 0;    // engine bookkeeping: last drain that touched it
-    bool hasSnapshot = false;   // size/time seen at the last event
+    std::uint32_t events = 0;       // raw events coalesced into this entry
+    std::uint32_t attempts = 0;     // "in use" retries so far (FR-S3 backoff)
+    std::uint32_t batch = 0;        // engine bookkeeping: last drain that touched it
+    bool hasSnapshot = false;       // size/time seen at the last event
+    bool snapshotFromEvent = false; // the last event carried size/time (no query needed)
     std::uint64_t size = 0;
     std::uint64_t lastWrite = 0;
 };

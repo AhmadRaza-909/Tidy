@@ -1,8 +1,7 @@
 # Operating-system concepts in Tidy
 
 Explanations for the lab report. Each section names the concept, shows where Tidy uses
-it, and points to the code. New sections are added per milestone (M1: I/O completion
-ports; M2: file locking and move semantics; M5: alternate data streams; M6: EcoQoS).
+it, and points to the code. Measured numbers are in docs/BENCHMARKS.md.
 
 ## 1. Kernel objects, handles and named-object namespaces (M0)
 
@@ -185,6 +184,15 @@ or 20 folders cost the same single thread. `PostQueuedCompletionStatus` lets oth
 put their own packets into the same queue (add folder, remove folder, stop). The watcher
 therefore has exactly one place where it blocks.
 
+**Extended records (M6).** `ReadDirectoryChangesExW` with
+`ReadDirectoryNotifyExtendedInformation` makes the file system add each file's size,
+last-write time and attributes to its record (`FILE_NOTIFY_EXTENDED_INFORMATION`). The
+driver already has these values in memory when it reports the change, so asking for
+them costs nothing extra. Before, the worker queried every changed file once per batch
+with `GetFileAttributesExW`: one more trip through the I/O manager and the file-system
+filter drivers per file, about 0.3 ms on the CI machines. A folder on a file system
+without extended records (FAT, exFAT) falls back to the classic call (D-065).
+
 **Buffer lifetime and cancellation.** The `OVERLAPPED` structure and the buffer belong to
 the kernel until the request completes. Freeing them earlier corrupts memory. To stop
 watching, Tidy calls `CancelIoEx`; the cancelled request still completes on the port
@@ -320,3 +328,75 @@ Two independent mechanisms keep Tidy out of the way:
   thread's I/O and memory priority. Its file moves wait behind the user's foreground I/O.
 
 Benchmark 5 (M6) measures their combined effect on a foreground task.
+
+**What background mode costs (M6).** Background mode applies to *all* I/O the thread
+issues, including tiny cached writes to Tidy's own files. In background mode, appending
+one history line took 1.4 to 5 ms, against about 10 µs at normal priority, and setting a
+normal priority hint on the file handle (`FileIoPriorityHintInfo`) did not change that.
+Tidy therefore leaves background mode around its bookkeeping writes and returns to it
+immediately (`NormalPriorityScope`, D-066). The work on user files keeps the low priority.
+
+**Pacing (M6).** Priority only decides who runs when two threads want the CPU. On an
+otherwise idle machine a burst of 1,000 files still kept the worker at 50 to 80 % of a
+core for about a second. Tidy also limits itself: the worker may use 10 ms of CPU per
+100 ms window, measured with its cycle counter (section 17), and files that are due wait
+for the next window on the waitable timer (D-069). This is a duty cycle, not polling:
+the timer is armed only while files are waiting.
+
+## 17. CPU accounting: clock ticks vs cycle counters (M6)
+
+Windows keeps two kinds of CPU accounting per thread:
+- **CPU time** (`GetThreadTimes`, `GetProcessTimes`, .NET `TotalProcessorTime`, Task
+  Manager's "CPU time"). The clock interrupt fires every 15.6 ms by default; at each tick
+  the kernel charges the whole tick to whichever thread is running on that processor.
+  The figure is a statistical sample, not a measurement.
+- **Cycle time** (`QueryThreadCycleTime`, `QueryProcessCycleTime`). On every context
+  switch the kernel reads the processor's time-stamp counter and adds the cycles the
+  outgoing thread used. This is exact.
+
+Sampling works well for threads that run for many ticks. It fails for work that is
+*triggered by* the clock. Tidy's worker sleeps on a waitable timer; the timer expires at
+a clock tick, the worker wakes right after the interrupt, moves one file in well under a
+millisecond and blocks again long before the next tick. The sampler almost never sees
+it running. Measured on CI (benchmark 2, 1,000 files one every 20 ms): the cycle
+counters showed 2.7 billion cycles, 1,163 ms of CPU at the calibrated 2.33 million
+cycles per ms; `TotalProcessorTime` reported **31 ms**, 37 times less. For the same
+1,000 files created at once, where the worker runs continuously for seconds, both
+methods agree (851 ms vs 859 ms).
+
+The same effect lets a polling program look idle in Task Manager while it wakes up
+hundreds of times per second. Tidy's benchmarks therefore report cycles, converted to
+time with a calibration spin (`Get-CyclesPerMillisecond` in `tools/TidyTest.psm1`), and
+show the tick-sampled figure next to it. The idle claim "0 cycles on Tidy's threads"
+uses the exact counter, so it cannot be an artefact of sampling (DECISIONS.md D-062).
+
+## 18. Shell notifications: why the desktop showed "ghost" icons (M6)
+
+Two notification systems are involved when a file disappears from a folder that
+Explorer shows:
+
+1. **File-system notifications** come from the file-system driver, the same mechanism
+   Tidy's watcher uses (section 9). Explorer's views can register for them through
+   `SHChangeNotifyRegister` with `SHCNRF_InterruptLevel`. In practice, Explorer does not
+   always pick up changes made by other programs this way: deleted files stay visible on
+   the desktop until F5, a long-standing report
+   ([example](https://stackoverflow.com/questions/9986869/force-the-icons-on-the-desktop-to-refresh-after-deleting-items-or-stop-an-item)).
+2. **Shell notifications** are events that programs report explicitly with
+   [`SHChangeNotify`](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shchangenotify)
+   (`SHCNE_RENAMEITEM`, `SHCNE_DELETE`, `SHCNE_UPDATEDIR`, ...). Explorer's own file
+   operations report changes this way, so files moved with Explorer do not leave
+   stale icons behind.
+
+Tidy used to rely on the first system only, and a user saw moved files stay on the
+desktop until F5. Since M6 the worker sends one `SHCNE_RENAMEITEM` per move after each
+batch, or a folder refresh for large batches (D-068). The integration test
+`tests/integration/shell_notify.ps1` registers for *shell-level* notifications only. It
+shows that a plain `MoveFileEx` produces none, while Tidy's move produces a rename from
+the old path to the new one.
+
+Two details matter for a background program:
+- `SHCNF_FLUSHNOWAIT` starts delivery to Explorer but does not wait for it.
+  `SHCNF_FLUSH` would block the worker whenever Explorer is busy or hung.
+- Each call costs about 0.35 to 0.56 ms on the CI machines, because the shell converts
+  both paths into item ID lists and passes the event to Explorer. One rename event costs
+  half as much as a delete plus a create, and bursts are capped at 16 events per batch.

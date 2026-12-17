@@ -1,0 +1,29 @@
+<svg xmlns='http://www.w3.org/2000/svg' width='760' height='210' viewBox='0 0 760 210'>
+<rect width='100%' height='100%' fill='white'/>
+<text x='16' y='26' font-size='16' font-weight='600' font-family='Segoe UI, Helvetica, Arial, sans-serif'>Private working set (Task Manager "Memory")</text>
+<text x='16' y='44' font-size='11.5' fill='#555' font-family='Segoe UI, Helvetica, Arial, sans-serif'>10-minute idle runs; run 50144479774</text>
+<line x1='230.0' y1='56' x2='230.0' y2='176' stroke='#e3e3e3'/>
+<text x='230.0' y='190' font-size='10.5' text-anchor='middle' fill='#555' font-family='Segoe UI, Helvetica, Arial, sans-serif'>0</text>
+<line x1='318.0' y1='56' x2='318.0' y2='176' stroke='#e3e3e3'/>
+<text x='318.0' y='190' font-size='10.5' text-anchor='middle' fill='#555' font-family='Segoe UI, Helvetica, Arial, sans-serif'>1,800</text>
+<line x1='406.0' y1='56' x2='406.0' y2='176' stroke='#e3e3e3'/>
+<text x='406.0' y='190' font-size='10.5' text-anchor='middle' fill='#555' font-family='Segoe UI, Helvetica, Arial, sans-serif'>3,600</text>
+<line x1='494.0' y1='56' x2='494.0' y2='176' stroke='#e3e3e3'/>
+<text x='494.0' y='190' font-size='10.5' text-anchor='middle' fill='#555' font-family='Segoe UI, Helvetica, Arial, sans-serif'>5,400</text>
+<line x1='582.0' y1='56' x2='582.0' y2='176' stroke='#e3e3e3'/>
+<text x='582.0' y='190' font-size='10.5' text-anchor='middle' fill='#555' font-family='Segoe UI, Helvetica, Arial, sans-serif'>7,200</text>
+<line x1='670.0' y1='56' x2='670.0' y2='176' stroke='#e3e3e3'/>
+<text x='670.0' y='190' font-size='10.5' text-anchor='middle' fill='#555' font-family='Segoe UI, Helvetica, Arial, sans-serif'>9,000</text>
+<text x='450' y='204' font-size='11' text-anchor='middle' fill='#333' font-family='Segoe UI, Helvetica, Arial, sans-serif'>KB</text>
+<text x='220' y='77.0' font-size='12' text-anchor='end' font-family='Segoe UI, Helvetica, Arial, sans-serif'>idle, window hidden</text>
+<rect x='230' y='62' width='57.9' height='18' fill='#2f6db5'/>
+<text x='292.9' y='75' font-size='11' font-family='Segoe UI, Helvetica, Arial, sans-serif'>1,184</text>
+<text x='220' y='113.0' font-size='12' text-anchor='end' font-family='Segoe UI, Helvetica, Arial, sans-serif'>settings window open</text>
+<rect x='230' y='98' width='80.0' height='18' fill='#2f6db5'/>
+<text x='315.0' y='111' font-size='11' font-family='Segoe UI, Helvetica, Arial, sans-serif'>1,636</text>
+<text x='220' y='149.0' font-size='12' text-anchor='end' font-family='Segoe UI, Helvetica, Arial, sans-serif'>after closing settings</text>
+<rect x='230' y='134' width='21.1' height='18' fill='#2f6db5'/>
+<text x='256.1' y='147' font-size='11' font-family='Segoe UI, Helvetica, Arial, sans-serif'>432</text>
+<line x1='630.5' y1='56' x2='630.5' y2='176' stroke='#b5443b' stroke-dasharray='5,4' stroke-width='1.5'/>
+<text x='634.5' y='53' font-size='11' fill='#b5443b' font-family='Segoe UI, Helvetica, Arial, sans-serif'>8 MB idle target</text>
+</svg>

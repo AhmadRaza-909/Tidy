@@ -22,6 +22,18 @@ std::uint64_t Qpc() {
     return static_cast<std::uint64_t>(now.QuadPart);
 }
 
+std::uint64_t ToU64(const LARGE_INTEGER& value) {
+    return static_cast<std::uint64_t>(value.QuadPart);
+}
+
+// File systems that do not implement the extended notification class (FAT,
+// exFAT, some network redirectors) fail the request with one of these.
+bool ExtendedNotSupported(DWORD error) {
+    return error == ERROR_INVALID_PARAMETER || error == ERROR_INVALID_FUNCTION ||
+           error == ERROR_NOT_SUPPORTED || error == ERROR_INVALID_LEVEL ||
+           error == ERROR_CALL_NOT_IMPLEMENTED;
+}
+
 } // namespace
 
 struct Watcher::Folder {
@@ -35,6 +47,10 @@ struct Watcher::Folder {
     // DWORD elements guarantee the alignment FILE_NOTIFY_INFORMATION needs.
     std::unique_ptr<DWORD[]> buffers[2];
     int active = 0;
+    // ReadDirectoryChangesExW with extended information (Windows 10 1709+):
+    // each record also carries the file's size, times and attributes. Turned
+    // off per folder if its file system does not support it.
+    bool extended = true;
     bool pending = false;
     bool closing = false;
     bool counted = false; // included in active_
@@ -223,6 +239,21 @@ bool Watcher::Arm(Folder& folder) {
         filter |= FILE_NOTIFY_CHANGE_DIR_NAME; // FR-W3: only with subfolders
     }
     // Asynchronous: returns at once; the result arrives on the port.
+    if (folder.extended) {
+        if (ReadDirectoryChangesExW(folder.dir, folder.buffers[folder.active].get(), bufferBytes_,
+                                    folder.recursive ? TRUE : FALSE, filter, nullptr,
+                                    &folder.overlapped, nullptr,
+                                    ReadDirectoryNotifyExtendedInformation)) {
+            folder.pending = true;
+            return true;
+        }
+        if (!ExtendedNotSupported(GetLastError())) {
+            folder.pending = false;
+            return false;
+        }
+        folder.extended = false; // fall through to the classic call
+        ZeroMemory(&folder.overlapped, sizeof(folder.overlapped));
+    }
     if (!ReadDirectoryChangesW(folder.dir, folder.buffers[folder.active].get(), bufferBytes_,
                                folder.recursive ? TRUE : FALSE, filter, nullptr, &folder.overlapped,
                                nullptr)) {
@@ -238,6 +269,15 @@ void Watcher::OnCompletion(Folder& folder, unsigned long bytes, unsigned long er
     if (error == ERROR_NOTIFY_ENUM_DIR || (error == ERROR_SUCCESS && bytes == 0)) {
         // FR-W5: more changes than fit in the buffer; the details are lost.
         queue_.Push(folder.id, EventKind::Overflow, 0, qpc, folder.path, {});
+        if (!Arm(folder)) {
+            Fail(folder, GetLastError());
+        }
+        return;
+    }
+    if (error != ERROR_SUCCESS && folder.extended && ExtendedNotSupported(error)) {
+        // The file system rejected the extended class asynchronously: watch
+        // this folder with the classic records from now on.
+        folder.extended = false;
         if (!Arm(folder)) {
             Fail(folder, GetLastError());
         }
@@ -260,6 +300,10 @@ void Watcher::OnCompletion(Folder& folder, unsigned long bytes, unsigned long er
 
 void Watcher::Decode(const Folder& folder, const void* buffer, unsigned long bytes,
                      std::uint64_t qpc) {
+    if (folder.extended) {
+        DecodeExtended(folder, buffer, bytes, qpc);
+        return;
+    }
     const auto* base = static_cast<const BYTE*>(buffer);
     std::size_t offset = 0;
     for (;;) {
@@ -281,6 +325,44 @@ void Watcher::Decode(const Folder& folder, const void* buffer, unsigned long byt
             break;
         default:
             break; // REMOVED and RENAMED_OLD_NAME need no action
+        }
+        if (info->NextEntryOffset == 0) {
+            return;
+        }
+        offset += info->NextEntryOffset;
+    }
+}
+
+void Watcher::DecodeExtended(const Folder& folder, const void* buffer, unsigned long bytes,
+                             std::uint64_t qpc) {
+    const auto* base = static_cast<const BYTE*>(buffer);
+    std::size_t offset = 0;
+    for (;;) {
+        if (offset + sizeof(FILE_NOTIFY_EXTENDED_INFORMATION) > bytes) {
+            return;
+        }
+        const auto* info = reinterpret_cast<const FILE_NOTIFY_EXTENDED_INFORMATION*>(base + offset);
+        const std::size_t nameUnits = info->FileNameLength / sizeof(wchar_t);
+        if (offset + offsetof(FILE_NOTIFY_EXTENDED_INFORMATION, FileName) +
+                nameUnits * sizeof(wchar_t) >
+            bytes) {
+            return;
+        }
+        switch (info->Action) {
+        case FILE_ACTION_ADDED:
+        case FILE_ACTION_MODIFIED:
+        case FILE_ACTION_RENAMED_NEW_NAME: {
+            EventInfo facts;
+            facts.valid = true;
+            facts.size = ToU64(info->FileSize);
+            facts.lastWrite = ToU64(info->LastModificationTime);
+            facts.attributes = info->FileAttributes;
+            queue_.Push(folder.id, EventKind::Candidate, 0, qpc, folder.path,
+                        std::wstring_view(info->FileName, nameUnits), facts);
+            break;
+        }
+        default:
+            break;
         }
         if (info->NextEntryOffset == 0) {
             return;

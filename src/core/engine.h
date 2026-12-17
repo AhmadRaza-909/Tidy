@@ -21,6 +21,7 @@
 #include "core/pending.h"
 #include "core/rules.h"
 #include "core/settings.h"
+#include "core/shell_notify.h"
 #include "core/stability.h"
 #include "core/watcher.h"
 
@@ -82,6 +83,7 @@ struct EngineStats {
     std::uint64_t inUseRetries = 0;    // exclusive open failed, checked again later
     std::uint64_t changedRechecks = 0; // size or time changed during the quiet period
     std::uint64_t overflows = 0;       // change buffer overflowed, folder rescanned
+    std::uint64_t burstPauses = 0;     // pacing: work waited for the next 100 ms window (D-069)
 };
 
 // Snapshot for the tray tooltip, the popup status line and the tray icon state.
@@ -208,7 +210,8 @@ class Engine {
 
     // Events (engine.cpp)
     void DrainEvents();
-    void OnCandidate(std::wstring_view path, std::uint32_t folderId, std::uint64_t qpc);
+    void OnCandidate(std::wstring_view path, std::uint32_t folderId, std::uint64_t qpc,
+                     const EventInfo& info);
     void ProcessDue();
     void ProcessReady(PendingFile& file);
 
@@ -239,6 +242,11 @@ class Engine {
 
     void Notify();
     void LogSessionSummary();
+    // Burst pacing (engine.cpp, D-069): time the worker spends per window.
+    void BeginWork();
+    void EndWork();
+    bool BudgetUsed() const;
+    void RestUntilNextWindow();
     std::uint64_t NowMs() const;
 
     Logger& log_;
@@ -306,9 +314,16 @@ class Engine {
         std::uint64_t history = 0;   //   the history line (and loop-guard entry)
         std::uint64_t log = 0;       //   the log line and counters
         std::uint64_t notify = 0;    //   the UI notification
+        std::uint64_t shell = 0;     // SHChangeNotify calls (moves and batch flushes)
         std::uint64_t flush = 0;     // history group commit
     };
     StageTimes stageTimes_;
+    std::uint64_t budgetCycles_ = 0;      // pacing: CPU cycles allowed per window
+    std::uint64_t workStartCycles_ = 0;   // worker: cycle count when the iteration began, 0 if idle
+    std::uint64_t paceWindowStartMs_ = 0; // worker
+    std::uint64_t paceWorkCycles_ = 0;    // worker: CPU cycles used in the current window
+    std::uint64_t paceResumeMs_ = 0;      // worker: due files wait until then
+    ShellNotifier shell_; // worker: tells Explorer about moves (no ghost desktop icons)
 };
 
 } // namespace tidy

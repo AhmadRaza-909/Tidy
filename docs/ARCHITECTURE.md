@@ -25,7 +25,9 @@ tidy.exe
       |-- engine             worker thread, wait loop, commands, folders, status
       |-- engine_pipeline    stability -> rules -> mover -> history, undo, approvals,
       |                      suggestions, scheduled cleanup
-      |-- watcher            watcher thread: IOCP, ReadDirectoryChangesW, decoding
+      |-- watcher            watcher thread: IOCP, ReadDirectoryChangesExW, decoding
+      |-- shell_notify       tells Explorer about moves (SHChangeNotify) after each batch
+      |-- priority           NormalPriorityScope: bookkeeping I/O outside background mode
       |-- event_queue        watcher -> worker hand-off (packed records, bounded)
       |-- pending            debounce set keyed by path (worker only)
       |-- scan               folder enumeration (overflow rescan, organize existing)
@@ -38,7 +40,8 @@ tidy.exe
       |-- organize           dry-run plans for existing files
       |-- cleanup            Recycle Bin cleanup with preview (IFileOperation)
       |-- source_info        Zone.Identifier stream reader
-      |-- config, json       config.json load/validate/migrate/atomic save; JSON parser
+      |-- config, json*      config.json load/validate/migrate/atomic save; JSON value,
+      |                      parser (json_parse) and writer (json_write)
       |-- system             Run key, error text, hotkey parsing
       `-- log, paths, path,  queued rotating log; data folder; path helpers;
           cli, text          command line; UTF-8 and number formatting
@@ -70,7 +73,7 @@ build fails if it imports `USER32.dll` (D-010).
 | Thread | Created by | Blocks in | Does |
 |---|---|---|---|
 | UI (main) | the OS | `GetMessageW` | tray icon, menu, popup, settings, wizard, hotkey, relaunch requests, device and session messages |
-| `tidy-watcher` | `Watcher::Start` (`_beginthreadex`) | `GetQueuedCompletionStatus(INFINITE)` | re-arms `ReadDirectoryChangesW`, decodes `FILE_NOTIFY_INFORMATION`, pushes into the event queue |
+| `tidy-watcher` | `Watcher::Start` (`_beginthreadex`) | `GetQueuedCompletionStatus(INFINITE)` | re-arms `ReadDirectoryChangesExW`, decodes `FILE_NOTIFY_EXTENDED_INFORMATION` (name, size, time, attributes), pushes into the event queue |
 | `tidy-worker` | `Engine::Start` (`_beginthreadex`) | `WaitForMultipleObjects({stop, commands, queueReady, timer, logPending}, INFINITE)` | opens folders, debounce, stability check, rules, moves, history, undo, cleanup, log writes |
 
 No thread polls or sleeps in a loop. Each blocks in a kernel wait until there is work,
@@ -80,7 +83,9 @@ serves every watched folder.
 
 The worker runs in `THREAD_MODE_BACKGROUND_BEGIN` (very low I/O priority, low memory
 priority) and the process uses EcoQoS while no window is open (D-024, D-049,
-OS_CONCEPTS.md section 16). The watcher thread does no file I/O beyond re-arming, never logs and never
+OS_CONCEPTS.md section 16). It leaves background mode only around Tidy's own
+bookkeeping writes (D-066), and paces itself to 10 ms of CPU per 100 ms during bursts
+(D-069). The watcher thread does no file I/O beyond re-arming, never logs and never
 waits for the worker, so a slow move can never delay event collection.
 
 Windows adds short-lived thread-pool threads of its own (the parallel DLL loader at
@@ -93,11 +98,12 @@ their own. `tools/measure_idle.ps1` lists every thread with its name and CPU cyc
  file system change
         |
         v
- [kernel] ReadDirectoryChangesW completes into the I/O completion port
+ [kernel] ReadDirectoryChangesExW completes into the I/O completion port
         |
  watcher thread: GetQueuedCompletionStatus
         |  re-arm first (second 64 KB buffer), then decode the filled buffer
         |  FILE_ACTION_ADDED / RENAMED_NEW_NAME / MODIFIED -> Candidate
+        |  (with the file's size, last-write time and attributes)
         |  overflow (0 bytes, ERROR_NOTIFY_ENUM_DIR)        -> Overflow
         |  watch ended (folder deleted, drive removed)       -> FolderFailed
         v
@@ -105,11 +111,15 @@ their own. `tools/measure_idle.ps1` lists every thread with its name and CPU cyc
         |
  worker thread: WaitForMultipleObjects -> DrainEvents (swap buffers, decode)
         |  name filters (partial downloads such as .crdownload, shortcuts,
-        |  exclusions, recently moved by Tidy, paused) -> PendingSet::Touch
-        |  (due = now + quiet period; a new event for the same path pushes it out)
+        |  exclusions, recently moved by Tidy, paused), directories dropped
+        |  -> PendingSet::Touch (due = now + quiet period; a new event for the
+        |  same path pushes it out); size and time from the event are the first
+        |  stability snapshot (queried only for classic records)
         |  Overflow / folder back -> Rescan(files changed since the watch was armed)
         v
  waitable timer fires at the earliest due time -> ProcessDue
+        |  pacing: at most 10 ms of worker CPU per 100 ms window; the rest of a
+        |  large batch waits for the next window
         |
  stability: not a directory, reparse point, hidden or system file; size and time
         |  unchanged since the last event; no .part/.crdownload sibling; exclusive
@@ -124,17 +134,20 @@ their own. `tools/measure_idle.ps1` lists every thread with its name and CPU cyc
  mover: MoveFileExW (same volume, rename) or MoveFileWithProgressW (copy, verify
         |  size, delete source); never MOVEFILE_REPLACE_EXISTING; conflict -> "a (1).pdf"
         v
- history.jsonl append (one FlushFileBuffers per batch), recently-moved set (loop
- guard), log line, EngineObserver -> UI refresh / notification
+ history.jsonl append (one FlushFileBuffers per batch, both at normal I/O
+ priority), recently-moved set (loop guard), log line, EngineObserver -> UI refresh
+        |
+ end of the batch: SHChangeNotify(SHCNE_RENAMEITEM) per move, or SHCNE_UPDATEDIR
+ per folder for more than 16 moves, so Explorer's views update at once
 ```
 
 Commands from the UI enter the same loop through `commands_`, so a settings change, an
 undo or an "organize now" plan never runs concurrently with a move.
 
 Timers: the worker owns one waitable timer. `ArmTimer` programs it for the earliest of
-the next debounce deadline, the next in-use retry, the next unavailable-folder retry
-(60 s, FR-W6), the end of a timed pause and the next scheduled cleanup. When none of
-these exists, the timer is not armed at all.
+the next debounce deadline (no earlier than the next pacing window), the next in-use
+retry, the next unavailable-folder retry (60 s, FR-W6), the end of a timed pause and
+the next scheduled cleanup. When none of these exists, the timer is not armed at all.
 
 ## Locking order
 
@@ -152,6 +165,9 @@ no I/O and does not log.
 | `Engine::commandLock_` | queued commands | any thread (`Post`), worker (`RunCommands`) |
 | `Engine::statusLock_` | folder status, rules snapshot, rule problems, approvals, stats, pause state, suggestion | worker (writes), UI (queries) |
 | `History::lock_` | in-memory history and the file handle | worker (append, sync, undo), UI (`RecentHistory`) |
+
+`ShellNotifier`, `PendingSet` and the pacing counters belong to the worker alone and
+need no lock.
 
 `Logger::Write` takes only `queueLock_` and never does I/O while holding it, so logging
 cannot block on the disk; the worker writes the queued lines. No lock is held while
@@ -210,8 +226,8 @@ record the total handle count at the start and end of each idle window.
 Steady-state allocations are bounded and reused: the watcher's two 64 KB buffers per
 folder, the event queue's two record buffers (capped at 4 MB of UTF-16, after which a
 folder gets one overflow marker), the pending set (one entry per file in its quiet
-period), the log queue (capped at 512 KB) and the in-memory history (`historyLimit`
-entries). Windows are created when opened and destroyed when closed; after the last one
+period), the log queue (capped at 512 KB), the in-memory history (`historyLimit`
+entries) and the shell notifier's queue (16 moves and 32 folders per batch). Windows are created when opened and destroyed when closed; after the last one
 closes, `SetProcessWorkingSetSize(-1, -1)` trims the working set (FR-U3, D-049).
 
 ## Data locations

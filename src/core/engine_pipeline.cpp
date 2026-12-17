@@ -7,6 +7,7 @@
 #include "core/destination.h"
 #include "core/path.h"
 #include "core/paths.h"
+#include "core/priority.h"
 #include "core/source_info.h"
 #include "core/stability.h"
 #include "core/text.h"
@@ -641,6 +642,7 @@ void Engine::MovePlanned(const PlannedMove& planned) {
 
 void Engine::RecordMove(const std::wstring& from, const MoveResult& result,
                         const std::wstring& rule, std::uint64_t size) {
+    NormalPriorityScope io(options_.throttle); // Tidy's own file (D-066)
     history_->AddMove(from, result.finalPath, rule, size);
     historyDirty_ = true;
 }
@@ -652,8 +654,11 @@ void Engine::OnMoved(const std::wstring& from, const std::wstring& ruleName, std
         const std::uint64_t historyStart = QpcNow();
         RememberMoved(result.finalPath);
         RecordMove(from, result, ruleName, size);
+        const std::uint64_t shellStart = QpcNow();
+        stageTimes_.history += shellStart - historyStart;
+        shell_.Moved(from, result.finalPath);
         const std::uint64_t logStart = QpcNow();
-        stageTimes_.history += logStart - historyStart;
+        stageTimes_.shell += logStart - shellStart;
         std::wstring message =
             L"moved " + from + L" -> " + result.finalPath + L" [" + ruleName + L"] ";
         message += result.crossVolume ? L"copy+delete " : L"rename ";
@@ -733,6 +738,7 @@ void Engine::UndoNow(std::uint64_t id) {
     }
     // The file is back in a watched folder: do not organize it again.
     RememberMoved(result.finalPath);
+    shell_.Moved(entry.to, result.finalPath);
     std::uint32_t volume = 0;
     std::uint64_t index = 0;
     if (Identify(result.finalPath, volume, index)) {
