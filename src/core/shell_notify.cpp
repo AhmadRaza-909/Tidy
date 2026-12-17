@@ -20,12 +20,8 @@ constexpr UINT kFlags = SHCNF_PATHW | SHCNF_FLUSHNOWAIT;
 
 void ShellNotifier::Moved(std::wstring_view from, std::wstring_view to) {
     if (items_ < kMaxItemsPerBatch) {
-        // SHChangeNotify needs NUL-terminated strings.
-        const std::wstring source(from);
-        const std::wstring target(to);
-        SHChangeNotify(SHCNE_DELETE, kFlags, source.c_str(), nullptr);
-        SHChangeNotify(SHCNE_CREATE, kFlags, target.c_str(), nullptr);
-        sent_ += 2;
+        moves_.emplace_back(from); // NUL-terminated copies for SHChangeNotify
+        moves_.emplace_back(to);
     }
     ++items_;
     RememberFolder(ParentOf(from));
@@ -48,7 +44,16 @@ void ShellNotifier::RememberFolder(std::wstring_view folder) {
 }
 
 void ShellNotifier::Flush() {
-    if (items_ > kMaxItemsPerBatch) {
+    if (items_ == 0) {
+        return;
+    }
+    if (items_ <= kMaxItemsPerBatch) {
+        for (std::size_t i = 0; i + 1 < moves_.size(); i += 2) {
+            SHChangeNotify(SHCNE_DELETE, kFlags, moves_[i].c_str(), nullptr);
+            SHChangeNotify(SHCNE_CREATE, kFlags, moves_[i + 1].c_str(), nullptr);
+            sent_ += 2;
+        }
+    } else {
         // Some moves were not reported one by one: ask every view of an
         // affected folder to re-read it, once.
         for (const std::wstring& folder : folders_) {
@@ -57,7 +62,8 @@ void ShellNotifier::Flush() {
         }
     }
     items_ = 0;
-    folders_.clear(); // keeps the capacity
+    moves_.clear(); // both keep their capacity
+    folders_.clear();
 }
 
 } // namespace tidy
