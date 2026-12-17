@@ -2,6 +2,7 @@
 
 #include "core/defaults.h"
 #include "core/path.h"
+#include "core/paths.h"
 #include "core/text.h"
 #include "core/win.h"
 
@@ -283,6 +284,7 @@ unsigned long WriteFileAtomically(const std::wstring& path, const std::string& b
     if (file == INVALID_HANDLE_VALUE) {
         return GetLastError();
     }
+    UseNormalIoPriority(file);
     DWORD written = 0;
     const BOOL ok =
         WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) &&

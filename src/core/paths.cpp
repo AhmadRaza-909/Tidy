@@ -71,6 +71,13 @@ unsigned long EnsureDirectory(const std::wstring& dir) {
     return ERROR_FILE_EXISTS;
 }
 
+void UseNormalIoPriority(HANDLE file) {
+    FILE_IO_PRIORITY_HINT_INFO hint{};
+    hint.PriorityHint = IoPriorityHintNormal;
+    // Best effort: on failure the handle keeps the thread's priority.
+    SetFileInformationByHandle(file, FileIoPriorityHintInfo, &hint, sizeof(hint));
+}
+
 std::wstring JoinPath(std::wstring_view dir, std::wstring_view name) {
     std::wstring result;
     result.reserve(dir.size() + 1 + name.size());

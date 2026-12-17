@@ -2,6 +2,7 @@
 
 #include "core/config.h"
 #include "core/path.h"
+#include "core/paths.h"
 #include "core/text.h"
 
 #include <algorithm>
@@ -211,6 +212,9 @@ void History::OpenLocked() {
     file_ = CreateFileW(ToExtendedPath(path_).c_str(), FILE_APPEND_DATA | SYNCHRONIZE,
                         FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS,
                         FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file_ != INVALID_HANDLE_VALUE) {
+        UseNormalIoPriority(file_);
+    }
 }
 
 void History::AppendLocked(const Value& record) {
