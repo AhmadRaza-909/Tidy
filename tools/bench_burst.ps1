@@ -62,6 +62,8 @@ try {
     $baselineWs = Get-PrivateWorkingSetKB $process.Id
     $baselinePrivate = $process.PrivateMemorySize64
     $cpu0 = $process.TotalProcessorTime
+    $user0 = $process.UserProcessorTime
+    $kernel0 = $process.PrivilegedProcessorTime
     $threads0 = Get-TidyThreadCycles -Process $process
     $cycles0 = Get-TidyCycles -Process $process
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
@@ -86,6 +88,8 @@ try {
     $wallMs = $clock.Elapsed.TotalMilliseconds
     $process.Refresh()
     $cpuMs = ($process.TotalProcessorTime - $cpu0).TotalMilliseconds
+    $userMs = ($process.UserProcessorTime - $user0).TotalMilliseconds
+    $kernelMs = ($process.PrivilegedProcessorTime - $kernel0).TotalMilliseconds
     $cycles1 = Get-TidyCycles -Process $process
     $threads1 = Get-TidyThreadCycles -Process $process
     $peakWs = [Math]::Max($peakWs, (Get-PrivateWorkingSetKB $process.Id))
@@ -128,7 +132,7 @@ try {
         'event_to_move p50 / p95 / p99' = '{0} / {1} / {2} ms (quiet period {3} ms)' -f (Percentile $latencies 0.5), (Percentile $latencies 0.95), (Percentile $latencies 0.99), $QuietMs
         'Overhead beyond the quiet period, p50 / p99' = '{0} / {1} ms (target <= 50 ms)' -f ((Percentile $latencies 0.5) - $QuietMs), ((Percentile $latencies 0.99) - $QuietMs)
         'Tidy CPU time during the burst (cycle counters)' = '{0:N0} ms ({1:N0} cycles at {2:N0} cycles/ms)' -f $cycleCpuMs, $totalCycles, $cyclesPerMs
-        'Tidy CPU time, tick-sampled (TotalProcessorTime)' = '{0:N0} ms' -f $cpuMs
+        'Tidy CPU time, tick-sampled (TotalProcessorTime)' = '{0:N0} ms (user {1:N0} ms, kernel {2:N0} ms)' -f $cpuMs, $userMs, $kernelMs
         'Tidy CPU, one core, over the whole burst' = '{0:N1} %' -f (100.0 * $cycleCpuMs / $wallMs)
         'Tidy CPU, one core, while it had work (wall minus quiet period)' = '{0:N1} % (target < 15 %)' -f (100.0 * $cycleCpuMs / $activeMs)
         'Private bytes growth (peak)' = '{0:N0} KB (target <= 10 MB)' -f (($peakPrivate - $baselinePrivate) / 1KB)

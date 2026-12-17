@@ -6,6 +6,11 @@
 // and prints one JSON line per size with median times.
 //
 //   tidy_bench_move <dir-on-volume-A> <dir-on-volume-B> [--sizes 1,100,1024] [--runs 3]
+//
+// --floor <dir> <count> measures the cheapest possible version of the file
+// system calls Tidy makes for every small file (metadata query, exclusive
+// open + information + close, same-volume rename) on this machine, for
+// comparison with Tidy's own CPU time per file in bench_burst.ps1.
 
 #include "core/mover.h"
 #include "core/path.h"
@@ -16,6 +21,7 @@
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -75,9 +81,84 @@ std::uint64_t TimedMove(const std::wstring& from, const std::wstring& dir, std::
     return result.elapsedUs;
 }
 
+std::uint64_t Now() {
+    LARGE_INTEGER value{};
+    QueryPerformanceCounter(&value);
+    return static_cast<std::uint64_t>(value.QuadPart);
+}
+
+int RunFloor(const std::wstring& dir, int count) {
+    LARGE_INTEGER frequency{};
+    QueryPerformanceFrequency(&frequency);
+    const std::wstring in = Join(dir, L"tidy-floor-in");
+    const std::wstring out = Join(dir, L"tidy-floor-out");
+    tidy::CreateDirectoryTree(in);
+    tidy::CreateDirectoryTree(out);
+    std::vector<std::wstring> names;
+    for (int i = 0; i < count; ++i) {
+        std::wstring name = L"floor-";
+        name += std::to_wstring(i);
+        name += L".txt";
+        const HANDLE file = CreateFileW(Join(in, name).c_str(), GENERIC_WRITE, 0, nullptr,
+                                        CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file != INVALID_HANDLE_VALUE) {
+            DWORD written = 0;
+            WriteFile(file, "burst", 5, &written, nullptr);
+            CloseHandle(file);
+        }
+        names.push_back(std::move(name));
+    }
+    std::uint64_t attrsTicks = 0;
+    std::uint64_t openTicks = 0;
+    std::uint64_t renameTicks = 0;
+    ULONG64 cycles0 = 0;
+    QueryThreadCycleTime(GetCurrentThread(), &cycles0);
+    for (const std::wstring& name : names) {
+        const std::wstring from = tidy::ToExtendedPath(Join(in, name));
+        const std::wstring to = tidy::ToExtendedPath(Join(out, name));
+        const std::uint64_t t0 = Now();
+        WIN32_FILE_ATTRIBUTE_DATA data{};
+        GetFileAttributesExW(from.c_str(), GetFileExInfoStandard, &data);
+        const std::uint64_t t1 = Now();
+        const HANDLE file =
+            CreateFileW(from.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (file != INVALID_HANDLE_VALUE) {
+            BY_HANDLE_FILE_INFORMATION info{};
+            GetFileInformationByHandle(file, &info);
+            CloseHandle(file);
+        }
+        const std::uint64_t t2 = Now();
+        MoveFileExW(from.c_str(), to.c_str(), 0);
+        const std::uint64_t t3 = Now();
+        attrsTicks += t1 - t0;
+        openTicks += t2 - t1;
+        renameTicks += t3 - t2;
+    }
+    ULONG64 cycles1 = 0;
+    QueryThreadCycleTime(GetCurrentThread(), &cycles1);
+    const std::uint64_t cycles = cycles1 - cycles0;
+    for (const std::wstring& name : names) {
+        DeleteFileW(tidy::ToExtendedPath(Join(out, name)).c_str());
+    }
+    RemoveDirectoryW(tidy::ToExtendedPath(in).c_str());
+    RemoveDirectoryW(tidy::ToExtendedPath(out).c_str());
+    const double us = 1e6 / static_cast<double>(frequency.QuadPart) / count;
+    std::fwprintf(stdout,
+                  L"{\"files\":%d,\"attributes_us\":%.1f,\"exclusive_open_us\":%.1f,"
+                  L"\"rename_us\":%.1f,\"total_us\":%.1f,\"cycles_per_file\":%.0f}\n",
+                  count, static_cast<double>(attrsTicks) * us, static_cast<double>(openTicks) * us,
+                  static_cast<double>(renameTicks) * us,
+                  static_cast<double>(attrsTicks + openTicks + renameTicks) * us,
+                  static_cast<double>(cycles) / count);
+    return 0;
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
+    if (argc >= 4 && std::wstring_view(argv[1]) == L"--floor") {
+        return RunFloor(tidy::NormalizeFolderPath(argv[2]), std::max(1, _wtoi(argv[3])));
+    }
     if (argc < 3) {
         std::fwprintf(stderr,
                       L"usage: tidy_bench_move <dirA> <dirB> [--sizes 1,100,1024] [--runs 3]\n");
