@@ -247,7 +247,7 @@ TIDY_TEST(EngineMove_BurstOf1000FilesIsOrganized) {
 }
 
 TIDY_TEST(EngineMove_ThrottledBurstIsPacedAndComplete) {
-    // With throttling (the default in tidy.exe), the worker uses at most 12 ms
+    // With throttling (the default in tidy.exe), the worker uses at most 10 ms
     // of CPU per 100 ms window (D-069): a large batch is spread out, and every
     // file still moves, once.
     // Files created while paused are found together by the rescan on resume,

@@ -22,7 +22,7 @@ constexpr wchar_t kTag[] = L"engine";
 // watcher thread's share on top, Tidy then stays under 15 % of one core
 // during a burst, while a single file, or files arriving one at a time,
 // never wait. Waiting for the disk does not count against the budget.
-constexpr std::uint64_t kBudgetMs = 12;
+constexpr std::uint64_t kBudgetMs = 10;
 constexpr std::uint64_t kWindowMs = 100;
 
 std::uint64_t ThreadCycles() {

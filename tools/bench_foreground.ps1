@@ -28,7 +28,8 @@ param(
     [int]$Files = 1000,
     [int]$FileKB = 1024,
     [int]$ForegroundMB = 512,
-    [int]$Rounds = 3
+    [int]$Rounds = 3,
+    [int]$Passes = 5    # each scenario runs this often; the summary shows the median
 )
 
 $ErrorActionPreference = 'Stop'
@@ -130,16 +131,29 @@ try {
     Write-Host "foreground task: $taskName"
     $null = Start-Foreground | ForEach-Object { $_.WaitForExit(); $_ }  # warm caches once
     $results = @()
-    for ($round = 1; $round -le 2; $round++) {   # two passes; the table shows each
-        $results += Invoke-Scenario 'Tidy idle (no files)' @() $false
-        $results += Invoke-Scenario 'Tidy organizing, EcoQoS + background mode (default)' @() $true
-        $results += Invoke-Scenario 'Tidy organizing, --no-throttle' @('--no-throttle') $true
+    $names = @('Tidy idle (no files)', 'Tidy organizing, EcoQoS + background mode + pacing (default)', 'Tidy organizing, --no-throttle')
+    for ($pass = 1; $pass -le $Passes; $pass++) {   # interleaved, so drift affects all scenarios alike
+        $results += Invoke-Scenario $names[0] @() $false
+        $results += Invoke-Scenario $names[1] @() $true
+        $results += Invoke-Scenario $names[2] @('--no-throttle') $true
     }
-    $lines = @("| Scenario | Foreground task: $taskName | Tidy moved $Files x $FileKB KB to another volume after |", '|---|---|---|')
-    foreach ($r in $results) {
+    function Median([double[]]$Values) {
+        $sorted = @($Values | Sort-Object)
+        if ($sorted.Count -eq 0) { return 0 }
+        return $sorted[[int][Math]::Floor(($sorted.Count - 1) / 2)]
+    }
+    $baseline = Median @($results | Where-Object { $_.Scenario -eq $names[0] } | ForEach-Object { $_.ForegroundMs })
+    $lines = @("| Scenario (median of $Passes) | Foreground task: $taskName | Change | Tidy moved $Files x $FileKB KB to another volume after | All foreground runs |", '|---|---|---|---|---|')
+    foreach ($name in $names) {
+        $rows = @($results | Where-Object { $_.Scenario -eq $name })
+        $fg = Median @($rows | ForEach-Object { $_.ForegroundMs })
+        $tidyMs = Median @($rows | ForEach-Object { $_.TidyMs })
         $tidy = '-'
-        if ($r.TidyMs -gt 0) { $tidy = '{0:N0} ms' -f $r.TidyMs }
-        $lines += ('| {0} | {1:N0} ms | {2} |' -f $r.Scenario, $r.ForegroundMs, $tidy)
+        if ($tidyMs -gt 0) { $tidy = '{0:N0} ms' -f $tidyMs }
+        $change = '-'
+        if ($name -ne $names[0] -and $baseline -gt 0) { $change = '{0:+0.0;-0.0} %' -f (100.0 * ($fg - $baseline) / $baseline) }
+        $all = ($rows | ForEach-Object { '{0:N0}' -f $_.ForegroundMs }) -join ', '
+        $lines += ('| {0} | {1:N0} ms | {2} | {3} | {4} |' -f $name, $fg, $change, $tidy, $all)
     }
     $table = $lines -join "`n"
     Write-Host $table
