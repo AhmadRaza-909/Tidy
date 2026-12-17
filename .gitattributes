@@ -1,0 +1,11 @@
+* text=auto
+
+# Windows-native scripts and resource files keep CRLF so they behave the same
+# when edited or run on Windows.
+*.ps1  text eol=crlf
+*.psm1 text eol=crlf
+*.cmd  text eol=crlf
+*.rc   text eol=crlf
+
+*.ico binary
+*.png binary

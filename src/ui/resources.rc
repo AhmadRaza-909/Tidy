@@ -1,0 +1,397 @@
+// Tidy resources: manifest, icons, dialogs, version info and every user-visible string.
+#include <windows.h>
+#include <commctrl.h>
+#include "resource.h"
+#include "version.h"
+
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "tidy.manifest"
+
+IDI_TIDY           ICON "icons\\tidy.ico"
+IDI_TIDY_PAUSED    ICON "icons\\tidy_paused.ico"
+IDI_TIDY_ATTENTION ICON "icons\\tidy_attention.ico"
+
+// ---------------------------------------------------------------------------
+// Popup (FR-U2, section 5.2): about 380 x 460 pixels at 100 % scaling.
+// ---------------------------------------------------------------------------
+IDD_POPUP DIALOGEX 0, 0, 220, 266
+STYLE DS_SHELLFONT | DS_SETFONT | WS_POPUP | WS_BORDER | WS_CLIPCHILDREN
+EXSTYLE WS_EX_TOOLWINDOW
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "", IDC_POPUP_STATUS, 10, 8, 200, 20
+    LTEXT           "", IDC_POPUP_PROBLEM, 10, 30, 200, 18
+    PUSHBUTTON      "Pause", IDC_POPUP_PAUSE, 10, 50, 200, 24, WS_TABSTOP
+    PUSHBUTTON      "Finish setting up Tidy...", IDC_POPUP_SETUP, 10, 50, 200, 24, NOT WS_VISIBLE | WS_TABSTOP
+    GROUPBOX        "Recent moves", -1, 6, 80, 208, 104
+    LTEXT           "Nothing has been organized yet.", IDC_POPUP_NONE, 12, 94, 196, 14
+    LTEXT           "", IDC_RECENT1, 12, 94, 120, 14, SS_ENDELLIPSIS | SS_NOTIFY
+    PUSHBUTTON      "Undo", IDC_UNDO1, 136, 92, 34, 14, WS_TABSTOP
+    PUSHBUTTON      "Show", IDC_SHOW1, 174, 92, 36, 14, WS_TABSTOP
+    LTEXT           "", IDC_RECENT2, 12, 112, 120, 14, SS_ENDELLIPSIS | SS_NOTIFY
+    PUSHBUTTON      "Undo", IDC_UNDO2, 136, 110, 34, 14, WS_TABSTOP
+    PUSHBUTTON      "Show", IDC_SHOW2, 174, 110, 36, 14, WS_TABSTOP
+    LTEXT           "", IDC_RECENT3, 12, 130, 120, 14, SS_ENDELLIPSIS | SS_NOTIFY
+    PUSHBUTTON      "Undo", IDC_UNDO3, 136, 128, 34, 14, WS_TABSTOP
+    PUSHBUTTON      "Show", IDC_SHOW3, 174, 128, 36, 14, WS_TABSTOP
+    LTEXT           "", IDC_RECENT4, 12, 148, 120, 14, SS_ENDELLIPSIS | SS_NOTIFY
+    PUSHBUTTON      "Undo", IDC_UNDO4, 136, 146, 34, 14, WS_TABSTOP
+    PUSHBUTTON      "Show", IDC_SHOW4, 174, 146, 36, 14, WS_TABSTOP
+    LTEXT           "", IDC_RECENT5, 12, 166, 120, 14, SS_ENDELLIPSIS | SS_NOTIFY
+    PUSHBUTTON      "Undo", IDC_UNDO5, 136, 164, 34, 14, WS_TABSTOP
+    PUSHBUTTON      "Show", IDC_SHOW5, 174, 164, 36, 14, WS_TABSTOP
+    LTEXT           "", IDC_SUGGEST_TEXT, 10, 190, 200, 18
+    PUSHBUTTON      "Create rule", IDC_SUGGEST_ACCEPT, 10, 208, 96, 14, WS_TABSTOP
+    PUSHBUTTON      "Don't ask again", IDC_SUGGEST_DISMISS, 112, 208, 98, 14, WS_TABSTOP
+    LTEXT           "", IDC_APPROVE_TEXT, 10, 190, 140, 18
+    PUSHBUTTON      "Review...", IDC_APPROVE_REVIEW, 152, 188, 58, 14, WS_TABSTOP
+    PUSHBUTTON      "Organize existing files...", IDC_POPUP_ORGANIZE, 10, 228, 102, 16, WS_TABSTOP
+    DEFPUSHBUTTON   "Open Settings", IDC_POPUP_SETTINGS, 116, 228, 94, 16, WS_TABSTOP
+    PUSHBUTTON      "Show the tray icon again", IDC_POPUP_SHOWTRAY, 10, 248, 200, 14, NOT WS_VISIBLE | WS_TABSTOP
+END
+
+// ---------------------------------------------------------------------------
+// Settings: four property pages (section 5.3)
+// ---------------------------------------------------------------------------
+IDD_PAGE_FOLDERS DIALOGEX 0, 0, 280, 220
+STYLE DS_SHELLFONT | DS_SETFONT | WS_CHILD | WS_DISABLED | WS_CAPTION
+CAPTION "Folders"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "Tidy watches the checked folders. New files that match a rule are moved automatically.", -1, 7, 7, 266, 18
+    CONTROL         "", IDC_FOLDER_LIST, "SysListView32", LVS_REPORT | LVS_SHOWSELALWAYS | LVS_SINGLESEL | WS_BORDER | WS_TABSTOP, 7, 28, 206, 96
+    PUSHBUTTON      "&Add folder...", IDC_FOLDER_ADD, 219, 28, 54, 14, WS_TABSTOP
+    PUSHBUTTON      "&Remove", IDC_FOLDER_REMOVE, 219, 46, 54, 14, WS_TABSTOP
+    AUTOCHECKBOX    "Include &subfolders of the selected folder", IDC_FOLDER_RECURSIVE, 7, 128, 206, 12, WS_TABSTOP
+    LTEXT           "&Never touch these (one per line: a folder, or a name pattern such as *.iso):", -1, 7, 148, 266, 10
+    EDITTEXT        IDC_EXCLUSIONS, 7, 160, 266, 54, ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL | WS_TABSTOP
+END
+
+IDD_PAGE_RULES DIALOGEX 0, 0, 280, 220
+STYLE DS_SHELLFONT | DS_SETFONT | WS_CHILD | WS_DISABLED | WS_CAPTION
+CAPTION "Rules"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "Rules are checked from top to bottom; the first one that matches decides where a file goes.", -1, 7, 7, 266, 18
+    CONTROL         "", IDC_RULE_LIST, "SysListView32", LVS_REPORT | LVS_SHOWSELALWAYS | LVS_SINGLESEL | WS_BORDER | WS_TABSTOP, 7, 28, 206, 140
+    PUSHBUTTON      "&Add...", IDC_RULE_ADD, 219, 28, 54, 14, WS_TABSTOP
+    PUSHBUTTON      "&Edit...", IDC_RULE_EDIT, 219, 46, 54, 14, WS_TABSTOP
+    PUSHBUTTON      "Re&move", IDC_RULE_REMOVE, 219, 64, 54, 14, WS_TABSTOP
+    PUSHBUTTON      "Move &up", IDC_RULE_UP, 219, 86, 54, 14, WS_TABSTOP
+    PUSHBUTTON      "Move do&wn", IDC_RULE_DOWN, 219, 104, 54, 14, WS_TABSTOP
+    PUSHBUTTON      "Reset &rule", IDC_RULE_RESET, 219, 126, 54, 14, WS_TABSTOP
+    PUSHBUTTON      "Reset a&ll...", IDC_RULE_RESETALL, 219, 144, 54, 14, WS_TABSTOP
+    LTEXT           "", IDC_RULE_PROBLEMS, 7, 172, 266, 24
+    PUSHBUTTON      "&Organize existing files...", IDC_RULE_ORGANIZE, 7, 200, 110, 14, WS_TABSTOP
+END
+
+IDD_PAGE_ACTIVITY DIALOGEX 0, 0, 280, 220
+STYLE DS_SHELLFONT | DS_SETFONT | WS_CHILD | WS_DISABLED | WS_CAPTION
+CAPTION "Activity"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "&Search:", -1, 7, 9, 30, 10
+    EDITTEXT        IDC_ACT_SEARCH, 40, 7, 233, 13, ES_AUTOHSCROLL | WS_TABSTOP
+    CONTROL         "", IDC_ACT_LIST, "SysListView32", LVS_REPORT | LVS_SHOWSELALWAYS | LVS_SINGLESEL | WS_BORDER | WS_TABSTOP, 7, 24, 266, 150
+    PUSHBUTTON      "&Undo", IDC_ACT_UNDO, 7, 178, 50, 14, WS_TABSTOP
+    PUSHBUTTON      "Show in &folder", IDC_ACT_SHOW, 61, 178, 62, 14, WS_TABSTOP
+    PUSHBUTTON      "Undo &last move", IDC_ACT_UNDOLAST, 127, 178, 70, 14, WS_TABSTOP
+    PUSHBUTTON      "&Clear history...", IDC_ACT_CLEAR, 211, 178, 62, 14, WS_TABSTOP
+    PUSHBUTTON      "Undo all &from the last", IDC_ACT_UNDOSINCE, 7, 198, 88, 14, WS_TABSTOP
+    EDITTEXT        IDC_ACT_MINUTES, 99, 198, 30, 14, ES_NUMBER | WS_TABSTOP
+    LTEXT           "minutes", -1, 133, 200, 40, 10
+END
+
+IDD_PAGE_GENERAL DIALOGEX 0, 0, 280, 290
+STYLE DS_SHELLFONT | DS_SETFONT | WS_CHILD | WS_DISABLED | WS_CAPTION
+CAPTION "General"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    AUTOCHECKBOX    "Start Tidy when I sign in to &Windows", IDC_GEN_AUTOSTART, 7, 7, 266, 12, WS_TABSTOP
+    AUTOCHECKBOX    "Show the &tray icon", IDC_GEN_SHOWTRAY, 7, 21, 266, 12, WS_TABSTOP
+    AUTOCHECKBOX    "&Ask before moving (matched files wait for my OK)", IDC_GEN_ASK, 7, 35, 266, 12, WS_TABSTOP
+    AUTOCHECKBOX    "Leave &shortcuts (.lnk, .url) alone", IDC_GEN_SHORTCUTS, 7, 49, 266, 12, WS_TABSTOP
+    LTEXT           "&Wait until a file has been quiet for (milliseconds):", -1, 7, 68, 170, 10
+    EDITTEXT        IDC_GEN_QUIET, 180, 66, 50, 13, ES_NUMBER | WS_TABSTOP
+    LTEXT           "&Notifications:", -1, 7, 86, 80, 10
+    COMBOBOX        IDC_GEN_NOTIFY, 100, 84, 130, 60, CBS_DROPDOWNLIST | WS_TABSTOP
+    LTEXT           "&Identical file already there:", -1, 7, 104, 90, 10
+    COMBOBOX        IDC_GEN_DUPLICATES, 100, 102, 130, 60, CBS_DROPDOWNLIST | WS_TABSTOP
+    LTEXT           "Show/hide &popup hotkey:", -1, 7, 122, 90, 10
+    CONTROL         "", IDC_GEN_HOTKEY, "msctls_hotkey32", WS_BORDER | WS_TABSTOP, 100, 120, 130, 13
+    LTEXT           "&Language:", -1, 7, 140, 80, 10
+    COMBOBOX        IDC_GEN_LANGUAGE, 100, 138, 130, 60, CBS_DROPDOWNLIST | WS_TABSTOP
+    GROUPBOX        "Scheduled cleanup (off unless you enable a task)", -1, 7, 156, 266, 84
+    CONTROL         "", IDC_CLEAN_LIST, "SysListView32", LVS_REPORT | LVS_SHOWSELALWAYS | LVS_SINGLESEL | WS_BORDER | WS_TABSTOP, 13, 168, 196, 66
+    PUSHBUTTON      "A&dd...", IDC_CLEAN_ADD, 213, 168, 54, 13, WS_TABSTOP
+    PUSHBUTTON      "&Edit...", IDC_CLEAN_EDIT, 213, 184, 54, 13, WS_TABSTOP
+    PUSHBUTTON      "Remo&ve", IDC_CLEAN_REMOVE, 213, 200, 54, 13, WS_TABSTOP
+    PUSHBUTTON      "Pre&view...", IDC_CLEAN_PREVIEW, 213, 216, 54, 13, WS_TABSTOP
+    PUSHBUTTON      "&Open config folder", IDC_GEN_OPENFOLDER, 7, 246, 90, 14, WS_TABSTOP
+    PUSHBUTTON      "&Reset all settings...", IDC_GEN_RESETALL, 101, 246, 90, 14, WS_TABSTOP
+    LTEXT           "", IDC_GEN_WARNINGS, 7, 264, 266, 24
+END
+
+// ---------------------------------------------------------------------------
+// Rule editor (section 5.3, "Rules")
+// ---------------------------------------------------------------------------
+IDD_RULE DIALOGEX 0, 0, 300, 300
+STYLE DS_SHELLFONT | DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Rule"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "&Name:", -1, 7, 9, 40, 10
+    EDITTEXT        IDC_R_NAME, 50, 7, 180, 13, ES_AUTOHSCROLL | WS_TABSTOP
+    AUTOCHECKBOX    "&Enabled", IDC_R_ENABLED, 238, 8, 55, 12, WS_TABSTOP
+    GROUPBOX        "File types", -1, 7, 24, 286, 40
+    AUTOCHECKBOX    "Images", IDC_R_TYPE1, 14, 35, 66, 11, WS_TABSTOP
+    AUTOCHECKBOX    "Documents", IDC_R_TYPE2, 84, 35, 66, 11, WS_TABSTOP
+    AUTOCHECKBOX    "Videos", IDC_R_TYPE3, 154, 35, 66, 11, WS_TABSTOP
+    AUTOCHECKBOX    "Audio", IDC_R_TYPE4, 224, 35, 66, 11, WS_TABSTOP
+    AUTOCHECKBOX    "Archives", IDC_R_TYPE5, 14, 49, 66, 11, WS_TABSTOP
+    AUTOCHECKBOX    "Installers", IDC_R_TYPE6, 84, 49, 66, 11, WS_TABSTOP
+    AUTOCHECKBOX    "Disk images", IDC_R_TYPE7, 154, 49, 66, 11, WS_TABSTOP
+    AUTOCHECKBOX    "Ebooks", IDC_R_TYPE8, 224, 49, 66, 11, WS_TABSTOP
+    LTEXT           "&Other extensions (comma separated, e.g. psd, ai):", -1, 7, 70, 286, 10
+    EDITTEXT        IDC_R_EXTENSIONS, 7, 81, 286, 13, ES_AUTOHSCROLL | WS_TABSTOP
+    LTEXT           "Name &contains / matches (e.g. Screenshot*; comma separated):", -1, 7, 98, 286, 10
+    EDITTEXT        IDC_R_PATTERNS, 7, 109, 286, 13, ES_AUTOHSCROLL | WS_TABSTOP
+    LTEXT           "Re&gular expression (optional, for experts):", -1, 7, 126, 286, 10
+    EDITTEXT        IDC_R_REGEX, 7, 137, 286, 13, ES_AUTOHSCROLL | WS_TABSTOP
+    LTEXT           "&Size from", -1, 7, 156, 34, 10
+    EDITTEXT        IDC_R_MINSIZE, 42, 154, 44, 13, ES_NUMBER | WS_TABSTOP
+    LTEXT           "to", -1, 90, 156, 10, 10
+    EDITTEXT        IDC_R_MAXSIZE, 102, 154, 44, 13, ES_NUMBER | WS_TABSTOP
+    LTEXT           "KB (empty = any)", -1, 150, 156, 60, 10
+    LTEXT           "Only if &older than", -1, 7, 174, 60, 10
+    EDITTEXT        IDC_R_AGE, 68, 172, 30, 13, ES_NUMBER | WS_TABSTOP
+    LTEXT           "days (empty = any age)", -1, 102, 174, 90, 10
+    LTEXT           "&Downloaded from (sites, comma separated, e.g. github.com):", -1, 7, 190, 286, 10
+    EDITTEXT        IDC_R_DOMAINS, 7, 201, 286, 13, ES_AUTOHSCROLL | WS_TABSTOP
+    LTEXT           "&Move to:", -1, 7, 220, 40, 10
+    EDITTEXT        IDC_R_DEST, 7, 231, 230, 13, ES_AUTOHSCROLL | WS_TABSTOP
+    PUSHBUTTON      "&Browse...", IDC_R_BROWSE, 241, 230, 52, 14, WS_TABSTOP
+    PUSHBUTTON      "{yyyy}", IDC_R_TOKEN1, 7, 247, 36, 12, WS_TABSTOP
+    PUSHBUTTON      "{MM}", IDC_R_TOKEN2, 46, 247, 30, 12, WS_TABSTOP
+    PUSHBUTTON      "{dd}", IDC_R_TOKEN3, 79, 247, 30, 12, WS_TABSTOP
+    PUSHBUTTON      "{ext}", IDC_R_TOKEN4, 112, 247, 30, 12, WS_TABSTOP
+    PUSHBUTTON      "{domain}", IDC_R_TOKEN5, 145, 247, 40, 12, WS_TABSTOP
+    LTEXT           "", IDC_R_CHECK, 7, 262, 286, 18
+    LTEXT           "&Test with a file name:", -1, 7, 284, 72, 10
+    EDITTEXT        IDC_R_TEST, 80, 282, 70, 13, ES_AUTOHSCROLL | WS_TABSTOP
+    LTEXT           "", IDC_R_TESTRESULT, 154, 284, 30, 10
+    DEFPUSHBUTTON   "OK", IDOK, 189, 282, 50, 14, WS_TABSTOP
+    PUSHBUTTON      "Cancel", IDCANCEL, 243, 282, 50, 14, WS_TABSTOP
+END
+
+// ---------------------------------------------------------------------------
+// First-run wizard (FR-D3): three screens and "Skip, use defaults".
+// ---------------------------------------------------------------------------
+IDD_WIZ_FOLDERS DIALOGEX 0, 0, 280, 160
+STYLE DS_SHELLFONT | DS_SETFONT | WS_CHILD | WS_DISABLED | WS_CAPTION
+CAPTION "Which folders should Tidy keep organized?"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "New files in the checked folders are sorted automatically. Nothing is ever deleted, and every move can be undone.", -1, 7, 4, 266, 20
+    AUTOCHECKBOX    "&Downloads", IDC_W_DOWNLOADS, 7, 28, 266, 12, WS_TABSTOP
+    AUTOCHECKBOX    "D&esktop (moving desktop items can be surprising)", IDC_W_DESKTOP, 7, 44, 266, 12, WS_TABSTOP
+    PUSHBUTTON      "&Add another folder...", IDC_W_ADD, 7, 62, 90, 14, WS_TABSTOP
+    LTEXT           "", IDC_W_EXTRA, 7, 80, 266, 40
+    PUSHBUTTON      "&Skip, use defaults", IDC_W_SKIP, 183, 140, 90, 14, WS_TABSTOP
+END
+
+IDD_WIZ_RULES DIALOGEX 0, 0, 280, 160
+STYLE DS_SHELLFONT | DS_SETFONT | WS_CHILD | WS_DISABLED | WS_CAPTION
+CAPTION "Where should files go?"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "", IDC_W_SUMMARY, 7, 4, 266, 20
+    CONTROL         "", IDC_W_RULES, "SysListView32", LVS_REPORT | LVS_SHOWSELALWAYS | LVS_SINGLESEL | WS_BORDER | WS_TABSTOP, 7, 26, 266, 112
+    PUSHBUTTON      "&Change destination...", IDC_W_CHANGE, 7, 142, 90, 14, WS_TABSTOP
+END
+
+IDD_WIZ_STARTUP DIALOGEX 0, 0, 280, 160
+STYLE DS_SHELLFONT | DS_SETFONT | WS_CHILD | WS_DISABLED | WS_CAPTION
+CAPTION "How should Tidy start?"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    AUTOCHECKBOX    "&Start Tidy when I sign in to Windows", IDC_W_AUTOSTART, 7, 8, 266, 12, WS_TABSTOP
+    AUTOCHECKBOX    "Show the &tray icon", IDC_W_SHOWTRAY, 7, 24, 266, 12, WS_TABSTOP
+    LTEXT           "", IDC_W_HOTKEYNOTE, 7, 44, 266, 40
+END
+
+// ---------------------------------------------------------------------------
+// Cleanup task (FR-C1, FR-C2)
+// ---------------------------------------------------------------------------
+IDD_CLEANUP DIALOGEX 0, 0, 260, 150
+STYLE DS_SHELLFONT | DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Cleanup task"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "&Name:", -1, 7, 9, 50, 10
+    EDITTEXT        IDC_C_NAME, 60, 7, 193, 13, ES_AUTOHSCROLL | WS_TABSTOP
+    AUTOCHECKBOX    "&Run this task once a day while I am away from the PC", IDC_C_ENABLED, 7, 24, 246, 12, WS_TABSTOP
+    LTEXT           "&Folder:", -1, 7, 42, 50, 10
+    EDITTEXT        IDC_C_FOLDER, 60, 40, 140, 13, ES_AUTOHSCROLL | WS_TABSTOP
+    PUSHBUTTON      "&Browse...", IDC_C_BROWSE, 203, 39, 50, 14, WS_TABSTOP
+    LTEXT           "File &pattern:", -1, 7, 60, 50, 10
+    EDITTEXT        IDC_C_PATTERN, 60, 58, 80, 13, ES_AUTOHSCROLL | WS_TABSTOP
+    LTEXT           "Older than", -1, 150, 60, 36, 10
+    EDITTEXT        IDC_C_AGE, 188, 58, 30, 13, ES_NUMBER | WS_TABSTOP
+    LTEXT           "days", -1, 222, 60, 30, 10
+    AUTOCHECKBOX    "Include &subfolders", IDC_C_RECURSIVE, 7, 76, 246, 12, WS_TABSTOP
+    AUTOCHECKBOX    "Delete &permanently instead of using the Recycle Bin (temporary files only)", IDC_C_PERMANENT, 7, 90, 246, 12, WS_TABSTOP
+    LTEXT           "Files go to the Recycle Bin, where you can restore them. Files that are in use are skipped.", IDC_C_WARNING, 7, 106, 246, 20
+    DEFPUSHBUTTON   "OK", IDOK, 149, 130, 50, 14, WS_TABSTOP
+    PUSHBUTTON      "Cancel", IDCANCEL, 203, 130, 50, 14, WS_TABSTOP
+END
+
+// ---------------------------------------------------------------------------
+// Dry-run list: organize existing files (FR-D4), approvals, cleanup preview (FR-C3)
+// ---------------------------------------------------------------------------
+IDD_PLAN DIALOGEX 0, 0, 340, 230
+STYLE DS_SHELLFONT | DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Preview"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "", IDC_PLAN_SUMMARY, 7, 7, 326, 20
+    CONTROL         "", IDC_PLAN_LIST, "SysListView32", LVS_REPORT | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 7, 30, 326, 172
+    DEFPUSHBUTTON   "OK", IDOK, 203, 208, 80, 15, WS_TABSTOP
+    PUSHBUTTON      "Cancel", IDCANCEL, 287, 208, 46, 15, WS_TABSTOP
+END
+
+// ---------------------------------------------------------------------------
+// Strings (all user-visible text; %1, %2 are filled in by the code)
+// ---------------------------------------------------------------------------
+STRINGTABLE
+BEGIN
+    IDS_APP_NAME             "Tidy"
+    IDS_TRAY_TIP             "Tidy"
+    IDS_MENU_EXIT            "E&xit"
+    IDS_MENU_OPEN            "&Open Tidy"
+    IDS_MENU_PAUSE           "&Pause"
+    IDS_MENU_PAUSE30         "For &30 minutes"
+    IDS_MENU_PAUSE60         "For 1 &hour"
+    IDS_MENU_PAUSEOFF        "&Until I resume"
+    IDS_MENU_RESUME          "&Resume"
+    IDS_MENU_ORGANIZE        "Organize &existing files..."
+    IDS_MENU_SETTINGS        "&Settings"
+    IDS_MENU_HIDETRAY        "&Hide tray icon"
+    IDS_MENU_SETUP           "&Finish setting up Tidy..."
+    IDS_STATUS_WATCHING      "Watching %1 folder(s), %2 file(s) organized today"
+    IDS_STATUS_PAUSED        "Paused until you resume. %2 file(s) organized today"
+    IDS_STATUS_PAUSED_UNTIL  "Paused until %1. %2 file(s) organized today"
+    IDS_STATUS_SETUP         "Tidy is not organizing anything yet: finish the setup first."
+    IDS_STATUS_NOFOLDERS     "No folders are being watched. Add one in Settings."
+    IDS_TIP_ACTIVE           "Tidy - watching %1 folder(s)"
+    IDS_TIP_PAUSED           "Tidy - paused"
+    IDS_TIP_ATTENTION        "Tidy - needs attention"
+    IDS_PAUSE                "Pause"
+    IDS_RESUME               "Resume"
+    IDS_NO_RECENT            "Nothing has been organized yet."
+    IDS_RECENT_ROW           "%1 -> %2"
+    IDS_SUGGESTION           "You have %1 .%2 files that no rule covers. Create a rule?"
+    IDS_APPROVALS            "%1 file(s) are waiting for your OK."
+    IDS_MOVED_ONE            "Moved %1 to %2"
+    IDS_MOVED_SUMMARY        "Tidy organized %1 file(s)."
+    IDS_HIDE_EXPLAIN         "The tray icon will be hidden, and Tidy keeps working.\n\nTo bring Tidy back, press %1, or start Tidy again from the Start menu or Explorer."
+    IDS_SETTINGS_TITLE       "Tidy Settings"
+    IDS_COL_FOLDER           "Folder"
+    IDS_COL_SUBFOLDERS       "Subfolders"
+    IDS_COL_STATUS           "Status"
+    IDS_COL_RULE             "Rule"
+    IDS_COL_MATCHES          "Matches"
+    IDS_COL_DESTINATION      "Destination"
+    IDS_COL_TIME             "When"
+    IDS_COL_FILE             "File"
+    IDS_COL_MOVEDTO          "Now in"
+    IDS_COL_FOUND            "Found"
+    IDS_COL_SIZE             "Size"
+    IDS_COL_AGE              "Last changed"
+    IDS_COL_NAME             "Name"
+    IDS_COL_OLDER            "Older than"
+    IDS_YES                  "Yes"
+    IDS_NO                   "No"
+    IDS_FOLDER_OK            "Watching"
+    IDS_FOLDER_OFF           "Off"
+    IDS_FOLDER_MISSING       "Not available"
+    IDS_STATE_UNDOABLE       "Moved"
+    IDS_STATE_UNDONE         "Undone"
+    IDS_STATE_GONE           "Cannot undo (file moved or deleted)"
+    IDS_STATE_RECYCLED       "Sent to Recycle Bin"
+    IDS_STATE_DELETED        "Deleted (temporary file)"
+    IDS_NOTIFY_OFF           "Off"
+    IDS_NOTIFY_SUMMARY       "A summary after a batch"
+    IDS_NOTIFY_EACH          "For every file"
+    IDS_DUP_KEEP             "Keep both (add a number)"
+    IDS_DUP_RENAME           "Keep both (mark as duplicate)"
+    IDS_DUP_SKIP             "Leave the new file where it is"
+    IDS_LANG_ENGLISH         "English"
+    IDS_CONFIRM_RESET        "Replace all settings with the defaults? Your files are not touched."
+    IDS_CONFIRM_CLEAR        "Clear the activity list? Files stay where they are, but these moves can no longer be undone from Tidy."
+    IDS_CONFIRM_REMOVE_FOLDER "Stop watching this folder? Files in it are not touched."
+    IDS_RULE_NEW             "New rule"
+    IDS_RULE_INVALID         "Please give the rule at least one condition (a file type, a name pattern, a size, an age or a site) and a destination folder."
+    IDS_TEST_MATCH           "Matches"
+    IDS_TEST_NOMATCH         "No match"
+    IDS_TEST_PARTIAL         "Name matches"
+    IDS_DEST_OK              "Destination: %1"
+    IDS_PLAN_ORGANIZE_TITLE  "Organize existing files"
+    IDS_PLAN_ORGANIZE_BUTTON "&Move %1 files"
+    IDS_PLAN_APPROVE_TITLE   "Files waiting for your OK"
+    IDS_PLAN_APPROVE_BUTTON  "&Move %1 files"
+    IDS_PLAN_CLEANUP_TITLE   "Cleanup preview"
+    IDS_PLAN_CLEANUP_BUTTON  "&Clean up %1 files"
+    IDS_PLAN_EMPTY           "There is nothing to do right now."
+    IDS_PLAN_CLEANUP_SUMMARY "%1 file(s), %2 in total. They go to the Recycle Bin, where you can restore them."
+    IDS_WIZ_TITLE            "Set up Tidy"
+    IDS_WIZ_FOLDERS          "Which folders should Tidy keep organized?"
+    IDS_WIZ_RULES            "Where should files go?"
+    IDS_WIZ_STARTUP          "How should Tidy start?"
+    IDS_WIZ_HOTKEY           "Tidy lives in the notification area. Click its icon to see what it did and to undo moves. You can also press %1 at any time."
+    IDS_TYPE_IMAGES          "Images"
+    IDS_TYPE_DOCUMENTS       "Documents"
+    IDS_TYPE_VIDEOS          "Videos"
+    IDS_TYPE_AUDIO           "Audio"
+    IDS_TYPE_ARCHIVES        "Archives"
+    IDS_TYPE_INSTALLERS      "Installers"
+    IDS_TYPE_DISKIMAGES      "Disk images"
+    IDS_TYPE_EBOOKS          "Ebooks"
+    IDS_ERROR_DETAILS        "%1\n\nDetails: %2"
+    IDS_HOTKEY_TAKEN         "The hotkey %1 is already used by another program. Choose another one on the General tab."
+    IDS_CONFIG_WARNINGS      "Some settings could not be read and use their defaults:"
+    IDS_CLEAN_TEMP_ONLY      "Deleting permanently is only allowed for your temporary files folder."
+    IDS_CLEAN_NEW            "New cleanup task"
+    IDS_CONFIRM_PERMANENT    "Files in the temporary folder will be deleted permanently and cannot be restored. Continue?"
+    IDS_DAYS                 "%1 days"
+END
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION    TIDY_VERSION_MAJOR, TIDY_VERSION_MINOR, TIDY_VERSION_PATCH, 0
+ PRODUCTVERSION TIDY_VERSION_MAJOR, TIDY_VERSION_MINOR, TIDY_VERSION_PATCH, 0
+ FILEFLAGSMASK  VS_FFI_FILEFLAGSMASK
+ FILEFLAGS      0
+ FILEOS         VOS_NT_WINDOWS32
+ FILETYPE       VFT_APP
+ FILESUBTYPE    VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "Tidy"
+            VALUE "FileDescription",  "Tidy - real-time file organizer"
+            VALUE "FileVersion",      TIDY_VERSION_STRING
+            VALUE "InternalName",     "tidy"
+            VALUE "LegalCopyright",   "Copyright (c) 2026 Ahmad Raza. MIT License."
+            VALUE "OriginalFilename", "tidy.exe"
+            VALUE "ProductName",      "Tidy"
+            VALUE "ProductVersion",   TIDY_VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
