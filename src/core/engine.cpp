@@ -66,6 +66,10 @@ unsigned long Engine::Start(const Settings& settings) {
     commands_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     watching_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     // A synchronization (auto-reset) waitable timer: the worker's only clock.
+    // Default resolution on purpose: it may fire up to one clock tick
+    // (15.6 ms) late, which the latency budget allows; a high-resolution
+    // timer would raise the clock interrupt rate during every quiet period
+    // (D-064).
     timer_ = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
     if (stop_ == nullptr || commands_ == nullptr || watching_ == nullptr || timer_ == nullptr ||
         log_.PendingEvent() == nullptr || queue_.ReadyEvent() == nullptr) {
@@ -210,7 +214,11 @@ void Engine::LogSessionSummary() {
     AppendDecimal(message, ms(stageTimes_.notify));
     message += L"; history WriteFile ";
     AppendDecimal(message, history_ ? ms(history_->WriteTicks()) : 0);
-    message += L')';
+    message += L"), shell ";
+    AppendDecimal(message, ms(stageTimes_.shell));
+    message += L" (";
+    AppendDecimal(message, shell_.Sent());
+    message += L" notifications)";
     message += L", flush ";
     AppendDecimal(message, ms(stageTimes_.flush));
     log_.Write(LogLevel::Info, kTag, message);
@@ -303,8 +311,12 @@ void Engine::Run() noexcept {
         }
         RetryDueFolders(false);
         ProcessDue();
+        const std::uint64_t shellStart = Qpc();
+        shell_.Flush(); // Explorer hears about this iteration's moves
+        stageTimes_.shell += Qpc() - shellStart;
         log_.Flush();
     }
+    shell_.Flush();
     log_.Write(LogLevel::Debug, kTag, L"worker thread stopping");
     log_.Flush();
 }
@@ -482,7 +494,12 @@ void Engine::Rescan(const FolderState& folder, std::uint64_t sinceFileTime) {
     const unsigned long error =
         ForEachFile(folder.path, folder.config.recursive, [&](const ScannedFile& file) {
             if (std::max(file.creationTime, file.lastWriteTime) >= threshold) {
-                OnCandidate(file.path, id, qpc);
+                EventInfo info;
+                info.valid = true;
+                info.size = file.size;
+                info.lastWrite = file.lastWriteTime;
+                info.attributes = file.attributes;
+                OnCandidate(file.path, id, qpc, info);
                 ++count;
             }
             return true;
@@ -527,7 +544,7 @@ void Engine::DrainEvents() {
     queue_.Drain([&](const RawEvent& event) {
         switch (event.kind) {
         case EventKind::Candidate:
-            OnCandidate(event.path, event.folderId, event.qpcTicks);
+            OnCandidate(event.path, event.folderId, event.qpcTicks, event.info);
             break;
         case EventKind::Overflow:
             if (FolderState* folder = FindFolder(event.folderId); folder && folder->available) {
@@ -547,8 +564,12 @@ void Engine::DrainEvents() {
     const std::uint64_t snapshotStart = Qpc();
     stageTimes_.drain += snapshotStart - drainStart;
     // Size and time at the latest event: the first of the two checks FR-S3
-    // asks for. One metadata query per touched path per batch, not per event.
+    // asks for. Usually the event itself carried them (extended records);
+    // otherwise one metadata query per touched path per batch, not per event.
     for (PendingFile* file : touched_) {
+        if (file->snapshotFromEvent) {
+            continue;
+        }
         WIN32_FILE_ATTRIBUTE_DATA data{};
         const std::wstring extended = ToExtendedPath(file->path);
         file->hasSnapshot =
@@ -568,10 +589,14 @@ void Engine::DrainEvents() {
     }
 }
 
-void Engine::OnCandidate(std::wstring_view path, std::uint32_t folderId, std::uint64_t qpc) {
+void Engine::OnCandidate(std::wstring_view path, std::uint32_t folderId, std::uint64_t qpc,
+                         const EventInfo& info) {
     FolderState* folder = FindFolder(folderId);
     if (folder == nullptr || !folder->available) {
         return;
+    }
+    if (info.valid && (info.attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        return; // FR-S4: folders are never organized (recursive watches report them)
     }
     const std::wstring_view name = FileNameOf(path);
     if (IsTemporaryName(name) || (settings_.skipShortcuts && IsShortcutName(name)) ||
@@ -579,6 +604,12 @@ void Engine::OnCandidate(std::wstring_view path, std::uint32_t folderId, std::ui
         return;
     }
     PendingFile& file = pending_.Touch(path, folderId, NowMs(), settings_.quietPeriodMs, qpc);
+    file.snapshotFromEvent = info.valid;
+    if (info.valid) {
+        file.hasSnapshot = true;
+        file.size = info.size;
+        file.lastWrite = info.lastWrite;
+    }
     if (file.batch != batch_) {
         file.batch = batch_;
         touched_.push_back(&file);

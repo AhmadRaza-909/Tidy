@@ -18,6 +18,7 @@ namespace {
 
 struct Collected {
     std::vector<std::wstring> candidates;
+    std::vector<EventInfo> infos; // parallel to candidates
     int overflows = 0;
     int failures = 0;
     std::uint32_t lastError = 0;
@@ -31,6 +32,7 @@ bool CollectUntil(EventQueue& queue, Collected& c, DWORD timeoutMs, Pred done) {
         queue.Drain([&](const RawEvent& e) {
             if (e.kind == EventKind::Candidate) {
                 c.candidates.emplace_back(e.path);
+                c.infos.push_back(e.info);
             } else if (e.kind == EventKind::Overflow) {
                 ++c.overflows;
             } else {
@@ -108,6 +110,52 @@ TIDY_TEST(Watcher_ReportsCreateRenameAndModify) {
     CHECK(CollectUntil(queue, c, 5000, [&](const Collected& x) { return Has(x, b); }));
     CHECK(c.overflows == 0 && c.failures == 0);
 
+    watcher.Stop();
+}
+
+TIDY_TEST(Watcher_EventsCarrySizeAndLastWriteTime) {
+    // ReadDirectoryChangesExW extended records: the last event for a file
+    // must agree with what GetFileAttributesExW reports afterwards, or the
+    // worker would see a "change" and wait one more quiet period.
+    TempDir temp;
+    EventQueue queue;
+    Watcher watcher(queue);
+    REQUIRE(watcher.Start() == ERROR_SUCCESS);
+    REQUIRE(watcher.Add(WatchSpec{1, temp.Path(), false}) == ERROR_SUCCESS);
+    CHECK(WaitActive(watcher, 1));
+    const std::wstring path = temp.File(L"sized.txt");
+    WriteFileBytes(path, "0123456789");
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    REQUIRE(GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data));
+    const std::uint64_t lastWrite =
+        FileTimeToU64(data.ftLastWriteTime.dwLowDateTime, data.ftLastWriteTime.dwHighDateTime);
+    Collected c;
+    // Wait until an event reports the final size, then let any later events in.
+    CHECK(CollectUntil(queue, c, 5000, [&](const Collected& x) {
+        for (std::size_t i = 0; i < x.candidates.size(); ++i) {
+            if (x.candidates[i] == path && x.infos[i].valid && x.infos[i].size == 10) {
+                return true;
+            }
+        }
+        return false;
+    }));
+    CollectUntil(queue, c, 300, [](const Collected&) { return false; });
+    const EventInfo* last = nullptr;
+    int events = 0;
+    for (std::size_t i = 0; i < c.candidates.size(); ++i) {
+        if (c.candidates[i] == path) {
+            last = &c.infos[i];
+            ++events;
+        }
+    }
+    REQUIRE(last != nullptr);
+    CHECK(last->valid);
+    CHECK(last->size == 10);
+    CHECK(last->lastWrite == lastWrite);
+    CHECK((last->attributes & FILE_ATTRIBUTE_DIRECTORY) == 0);
+    std::wstring message = L"events for one written file: ";
+    tidy::AppendDecimal(message, static_cast<std::uint64_t>(events));
+    std::fwprintf(stdout, L"    %ls\n", message.c_str());
     watcher.Stop();
 }
 

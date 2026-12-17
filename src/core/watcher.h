@@ -1,5 +1,8 @@
-// Folder watcher: one overlapped ReadDirectoryChangesW per folder, all
+// Folder watcher: one overlapped ReadDirectoryChangesExW per folder, all
 // completing on one I/O completion port serviced by one thread (SPEC.md 3, 4.1).
+// The extended records carry each file's size and last-write time, so the
+// worker needs no extra query for its first stability snapshot; folders on
+// file systems without extended records fall back to ReadDirectoryChangesW.
 //
 // Division of labour:
 //  - Add() runs on the worker thread. Opening a directory can block for a
@@ -59,6 +62,8 @@ class Watcher {
     bool Arm(Folder& folder);
     void OnCompletion(Folder& folder, unsigned long bytes, unsigned long error);
     void Decode(const Folder& folder, const void* buffer, unsigned long bytes, std::uint64_t qpc);
+    void DecodeExtended(const Folder& folder, const void* buffer, unsigned long bytes,
+                        std::uint64_t qpc);
     void Fail(Folder& folder, unsigned long error);
     void Destroy(Folder* folder);
 
