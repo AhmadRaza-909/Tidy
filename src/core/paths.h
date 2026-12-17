@@ -1,8 +1,6 @@
 // Locations of tidy.exe and Tidy's data folder (SPEC.md section 7).
 #pragma once
 
-#include "core/win.h"
-
 #include <string>
 #include <string_view>
 
@@ -26,12 +24,5 @@ unsigned long EnsureDirectory(const std::wstring& dir);
 
 // Joins a folder and a name with exactly one backslash between them.
 std::wstring JoinPath(std::wstring_view dir, std::wstring_view name);
-
-// Gives I/O on `file` normal priority even when the calling thread is in
-// background mode (very low I/O priority). Used for Tidy's own small files
-// (log, history, config, stats): in background mode every appending
-// WriteFile otherwise waits about 1.5 ms (DECISIONS.md D-066). User files
-// keep the worker's very low priority.
-void UseNormalIoPriority(HANDLE file);
 
 } // namespace tidy

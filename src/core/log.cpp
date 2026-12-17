@@ -1,6 +1,5 @@
 #include "core/log.h"
 
-#include "core/paths.h"
 #include "core/text.h"
 
 namespace tidy {
@@ -182,7 +181,6 @@ unsigned long Logger::OpenFileLocked() {
         size_ = 0;
         return GetLastError();
     }
-    UseNormalIoPriority(file_);
     LARGE_INTEGER size{};
     size_ = GetFileSizeEx(file_, &size) ? static_cast<std::uint64_t>(size.QuadPart) : 0;
     return ERROR_SUCCESS;
