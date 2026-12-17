@@ -15,12 +15,13 @@ namespace {
 
 constexpr wchar_t kTag[] = L"engine";
 
-// Burst pacing (D-069): with throttling on, one batch of due files may use at
-// most kSliceMs of wall time; the rest waits kRestMs on the waitable timer.
-// Tidy then uses at most about 15 % of a core during a burst, while a single
-// file (or files arriving one at a time) is never delayed.
-constexpr std::uint64_t kSliceMs = 15;
-constexpr std::uint64_t kRestMs = 85;
+// Burst pacing (D-069): with throttling on, the worker may be busy for at most
+// kBudgetMs in every kWindowMs window. When the budget is used up, files that
+// are due wait on the waitable timer until the window ends. Tidy then uses at
+// most about 15 % of a core during a burst, while a single file, or files
+// arriving one at a time, never wait.
+constexpr std::uint64_t kBudgetMs = 15;
+constexpr std::uint64_t kWindowMs = 100;
 
 std::uint64_t Qpc() {
     LARGE_INTEGER now{};
@@ -302,6 +303,7 @@ void Engine::Run() noexcept {
         if (result == WAIT_OBJECT_0) {
             break;
         }
+        BeginWork();
         switch (result) {
         case WAIT_OBJECT_0 + 1:
             RunCommands();
@@ -324,12 +326,48 @@ void Engine::Run() noexcept {
         const std::uint64_t shellStart = Qpc();
         shell_.Flush(); // Explorer hears about this iteration's moves
         stageTimes_.shell += Qpc() - shellStart;
-        NormalPriorityScope io(options_.throttle); // Tidy's own log, not user files
-        log_.Flush();
+        {
+            NormalPriorityScope io(options_.throttle); // Tidy's own log, not user files
+            log_.Flush();
+        }
+        EndWork();
     }
     shell_.Flush();
     log_.Write(LogLevel::Debug, kTag, L"worker thread stopping");
     log_.Flush();
+}
+
+void Engine::BeginWork() {
+    workStartQpc_ = Qpc();
+    const std::uint64_t now = NowMs();
+    if (now - paceWindowStartMs_ >= kWindowMs) {
+        paceWindowStartMs_ = now; // a new window with a full budget
+        paceWorkTicks_ = 0;
+    }
+}
+
+void Engine::EndWork() {
+    paceWorkTicks_ += Qpc() - workStartQpc_;
+    workStartQpc_ = 0;
+    if (options_.throttle && BudgetUsed() &&
+        pending_.NextDueMs() < paceWindowStartMs_ + kWindowMs) {
+        RestUntilNextWindow(); // files are due before the window ends: they wait for the next
+    }
+}
+
+void Engine::RestUntilNextWindow() {
+    const std::uint64_t resume = paceWindowStartMs_ + kWindowMs;
+    if (resume > paceResumeMs_ && resume > NowMs()) {
+        paceResumeMs_ = resume;
+        AcquireSRWLockExclusive(&statusLock_);
+        ++stats_.burstPauses;
+        ReleaseSRWLockExclusive(&statusLock_);
+    }
+}
+
+bool Engine::BudgetUsed() const {
+    const std::uint64_t current = workStartQpc_ != 0 ? Qpc() - workStartQpc_ : 0;
+    return paceWorkTicks_ + current >= kBudgetMs * qpcFrequency_ / 1000;
 }
 
 void Engine::RunCommands() {
@@ -345,6 +383,9 @@ void Engine::RunCommands() {
 void Engine::ArmTimer() {
     // While paused, pending files keep their place but must not wake the worker.
     std::uint64_t deadline = paused_ ? PendingSet::kNever : pending_.NextDueMs();
+    if (deadline != PendingSet::kNever && options_.throttle) {
+        deadline = std::max(deadline, paceResumeMs_); // burst pacing: wait for the next window
+    }
     for (const FolderState& folder : folders_) {
         if (!folder.available) {
             deadline = std::min(deadline, folder.retryAtMs);
@@ -637,23 +678,22 @@ void Engine::ProcessDue() {
     if (paused_) {
         return;
     }
+    if (options_.throttle && NowMs() < paceResumeMs_) {
+        return; // burst pacing: this window's budget is used up
+    }
     due_.clear();
     pending_.TakeDue(NowMs() + 1, due_);
-    const std::uint64_t sliceStart = NowMs();
     for (std::size_t i = 0; i < due_.size(); ++i) {
         if (WaitForSingleObject(stop_, 0) == WAIT_OBJECT_0) {
             return; // shutting down; the rest is dropped (nothing was touched yet)
         }
-        if (options_.throttle && i > 0 && NowMs() - sliceStart >= kSliceMs) {
-            // Slice used up: the rest of the batch keeps its place and
-            // continues after a pause (ArmTimer programs the timer for it).
-            const std::uint64_t resume = NowMs() + kRestMs;
+        if (options_.throttle && i > 0 && BudgetUsed()) {
+            // Budget used up: the rest of the batch keeps its place and
+            // continues in the next window (ArmTimer programs the timer).
+            RestUntilNextWindow();
             for (std::size_t j = i; j < due_.size(); ++j) {
-                pending_.Reschedule(std::move(due_[j]), resume);
+                pending_.Reschedule(std::move(due_[j]), paceResumeMs_);
             }
-            AcquireSRWLockExclusive(&statusLock_);
-            ++stats_.burstPauses;
-            ReleaseSRWLockExclusive(&statusLock_);
             break;
         }
         ProcessReady(due_[i]);
