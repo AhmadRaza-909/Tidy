@@ -3,7 +3,12 @@
 Uses the watchdog package (which on Windows itself calls ReadDirectoryChangesW
 from a Python thread) and records when each created file is reported.
 
-Usage: python watchdog_baseline.py <folder> <seconds>
+On Windows, watchdog collects change buffers for `timeout` seconds (default
+1.0) after the first one arrives and only then dispatches the batch
+(WindowsApiEmitter / get_events in watchdog/observers/winapi.py, checked for
+watchdog 7.1.1). The optional third argument sets that timeout.
+
+Usage: python watchdog_baseline.py <folder> <seconds> [timeout_s]
 Requires: pip install watchdog
 """
 
@@ -40,8 +45,9 @@ class Recorder(FileSystemEventHandler):
 
 def main():
     folder, seconds = sys.argv[1], float(sys.argv[2])
+    timeout = float(sys.argv[3]) if len(sys.argv) > 3 else 1.0
     recorder = Recorder()
-    observer = Observer()
+    observer = Observer(timeout=timeout)
     observer.schedule(recorder, folder, recursive=False)
     observer.start()
     time.sleep(seconds)
@@ -50,7 +56,7 @@ def main():
     cpu_ms, peak_kb, private_kb = process_stats()
     lat = recorder.latencies
     print(json.dumps({
-        "tool": "python-watchdog",
+        "tool": f"python-watchdog (timeout {timeout:g} s)",
         "files": len(lat),
         "detect_p50_ms": percentile(lat, 0.50),
         "detect_p95_ms": percentile(lat, 0.95),
