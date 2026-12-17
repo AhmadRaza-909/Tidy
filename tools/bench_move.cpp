@@ -11,10 +11,16 @@
 // system calls Tidy makes for every small file (metadata query, exclusive
 // open + information + close, same-volume rename) on this machine, for
 // comparison with Tidy's own CPU time per file in bench_burst.ps1.
+//
+// --shell <dir> <count> measures what telling Explorer about one move costs:
+// SHChangeNotify with SHCNE_DELETE + SHCNE_CREATE, with one SHCNE_RENAMEITEM,
+// and with one SHCNE_UPDATEDIR for the folder (all SHCNF_PATHW | FLUSHNOWAIT).
 
 #include "core/mover.h"
 #include "core/path.h"
 #include "core/win.h"
+
+#include <shlobj.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -153,9 +159,79 @@ int RunFloor(const std::wstring& dir, int count) {
     return 0;
 }
 
+int RunShell(const std::wstring& shortDir, int count) {
+    LARGE_INTEGER frequency{};
+    QueryPerformanceFrequency(&frequency);
+    // %TEMP% is often an 8.3 path; Tidy's folders come from the folder picker
+    // or SHGetKnownFolderPath in long form, so measure with long names.
+    std::wstring dir(32768, L'\0');
+    const DWORD length =
+        GetLongPathNameW(shortDir.c_str(), dir.data(), static_cast<DWORD>(dir.size()));
+    dir.resize(length != 0 && length < dir.size() ? length : 0);
+    if (dir.empty()) {
+        dir = shortDir;
+    }
+    const std::wstring a = Join(dir, L"tidy-shell-a");
+    const std::wstring b = Join(dir, L"tidy-shell-b");
+    tidy::CreateDirectoryTree(a);
+    tidy::CreateDirectoryTree(b);
+    constexpr UINT kFlags = SHCNF_PATHW | SHCNF_FLUSHNOWAIT;
+    std::uint64_t pairTicks = 0;
+    std::uint64_t renameTicks = 0;
+    std::uint64_t folderTicks = 0;
+    for (int pass = 0; pass < 3; ++pass) {
+        for (int i = 0; i < count; ++i) {
+            std::wstring name = L"shell-";
+            name += std::to_wstring(i);
+            name += L".txt";
+            const std::wstring from = Join(pass == 1 ? b : a, name);
+            const std::wstring to = Join(pass == 1 ? a : b, name);
+            if (pass == 0) {
+                const HANDLE file = CreateFileW(from.c_str(), GENERIC_WRITE, 0, nullptr,
+                                                CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (file != INVALID_HANDLE_VALUE) {
+                    CloseHandle(file);
+                }
+            }
+            MoveFileExW(from.c_str(), to.c_str(), 0);
+            const std::uint64_t t0 = Now();
+            if (pass == 0) {
+                SHChangeNotify(SHCNE_DELETE, kFlags, from.c_str(), nullptr);
+                SHChangeNotify(SHCNE_CREATE, kFlags, to.c_str(), nullptr);
+                pairTicks += Now() - t0;
+            } else if (pass == 1) {
+                SHChangeNotify(SHCNE_RENAMEITEM, kFlags, from.c_str(), to.c_str());
+                renameTicks += Now() - t0;
+            } else {
+                SHChangeNotify(SHCNE_UPDATEDIR, kFlags, b.c_str(), nullptr);
+                folderTicks += Now() - t0;
+            }
+        }
+    }
+    for (int i = 0; i < count; ++i) {
+        std::wstring name = L"shell-";
+        name += std::to_wstring(i);
+        name += L".txt";
+        DeleteFileW(Join(a, name).c_str());
+        DeleteFileW(Join(b, name).c_str());
+    }
+    RemoveDirectoryW(a.c_str());
+    RemoveDirectoryW(b.c_str());
+    const double us = 1e6 / static_cast<double>(frequency.QuadPart) / count;
+    std::fwprintf(stdout,
+                  L"{\"moves\":%d,\"delete_create_us\":%.1f,\"renameitem_us\":%.1f,"
+                  L"\"updatedir_us\":%.1f}\n",
+                  count, static_cast<double>(pairTicks) * us, static_cast<double>(renameTicks) * us,
+                  static_cast<double>(folderTicks) * us);
+    return 0;
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
+    if (argc >= 4 && std::wstring_view(argv[1]) == L"--shell") {
+        return RunShell(tidy::NormalizeFolderPath(argv[2]), std::max(1, _wtoi(argv[3])));
+    }
     if (argc >= 4 && std::wstring_view(argv[1]) == L"--floor") {
         return RunFloor(tidy::NormalizeFolderPath(argv[2]), std::max(1, _wtoi(argv[3])));
     }

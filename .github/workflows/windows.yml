@@ -166,6 +166,20 @@ jobs:
           Write-Host $text
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### File-system call floor`n`n$text`n"
 
+      - name: 2e. Cost of telling Explorer about one move (SHChangeNotify)
+        if: success() || failure()
+        run: |
+          $json = & build/release/bin/tidy_bench_move.exe --shell $env:TEMP 500
+          if ($LASTEXITCODE -ne 0) { throw "tidy_bench_move --shell failed with exit code $LASTEXITCODE" }
+          Write-Host $json
+          $r = $json | ConvertFrom-Json
+          $text = ('| Notification per move (500 moves) | Time |' + "`n" + '|---|---|' + "`n" +
+                   ('| SHCNE_DELETE + SHCNE_CREATE | {0} us |' -f $r.delete_create_us) + "`n" +
+                   ('| SHCNE_RENAMEITEM | {0} us |' -f $r.renameitem_us) + "`n" +
+                   ('| SHCNE_UPDATEDIR (folder) | {0} us |' -f $r.updatedir_us))
+          Write-Host $text
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Shell notification cost`n`n$text`n"
+
       - name: 2b. 1,000 files, one every 20 ms
         if: success() || failure()
         run: ./tools/bench_burst.ps1 -Exe build/release/bin/tidy.exe -Files 1000 -IntervalMs 20
