@@ -260,3 +260,61 @@ Format: **D-NNN Title** (milestone), then decision, reason, and consequences.
 ### D-059 Known limitation: safe removal of a drive with a watched folder (M5)
 - **Decision:** Tidy reacts to removed and returning volumes (the watch fails and is retried on `DBT_DEVICEARRIVAL` or every 60 s), but it does not register for `DBT_DEVTYP_HANDLE` query-remove notifications.
 - **Reason:** Those notifications require a window handle per directory handle, which would pull user32 into `tidy_core` or add plumbing between the threads. Consequence: "Safely remove hardware" may report the drive as in use while Tidy watches a folder on it; pausing Tidy or unchecking the folder releases it. Recorded for the report.
+
+## M6 Optimize and document
+
+### D-060 Benchmarks run as a separate CI job (M6)
+- **Decision:** The `bench` job in `.github/workflows/windows.yml` runs the SPEC.md section 10 benchmarks on `windows-2022` for commits whose message contains `[bench]`. `[bench-quick]` skips the two 10-minute idle runs. Every benchmark step runs even if an earlier one failed, and each writes its table to the job summary.
+- **Reason:** The full job takes about 45 minutes, too long for every push. A `workflow_dispatch` trigger would need the workflow on the default branch first.
+- **Consequence:** The numbers come from shared GitHub VMs, and the processor changes from run to run (AMD EPYC 7763, AMD EPYC 9V74 and Intel Xeon Platinum 8573C were seen, all 2 cores / 4 threads). Every table in BENCHMARKS.md names its run. Python 3.13 and watchdog are installed only in that job and never in the build.
+
+### D-061 Watcher comparison: one harness for all three watchers (M6)
+- **Decision:** Benchmark 3 runs Tidy's real engine in `tidy_watch` with a quiet period of 0. It reports the time from a file's creation time to the moment the watcher thread saw the event. The Python baselines report `time.time_ns()` in their callback minus the file's creation time. All three count each file once, at its first notification. Watchdog runs twice: with its default 1 s timeout and with 0.05 s.
+- **Reason:** On Windows, watchdog 7.1.1 collects change buffers for `timeout` seconds after the first one arrives and only then dispatches them (`get_events` in `watchdog/observers/winapi.py`). Its 0 to 1 s latency is therefore a batching choice, not a limit of `ReadDirectoryChangesW`. The second run separates the two effects. With a 0.05 s timeout, watchdog's latency drops to about 63 ms, but it then wakes 20 times per second while idle. The idle cycle counts in BENCHMARKS.md show this.
+
+### D-062 CPU is measured with cycle counters (M6)
+- **Decision:** The benchmarks report CPU from `QueryProcessCycleTime` / `QueryThreadCycleTime`, converted to milliseconds with a calibration spin (`Get-CyclesPerMillisecond`). The tick-sampled `TotalProcessorTime` is shown next to it.
+- **Reason:** Tick sampling charges whole 15.6 ms clock ticks to whichever thread is running. It misses short, timer-triggered work almost completely. For 1,000 files arriving one at a time, the cycle counters showed 1,163 ms of CPU while `TotalProcessorTime` showed 31 ms (OS_CONCEPTS.md section 17).
+
+### D-063 Partial-download siblings are checked only for empty files (M6)
+- **Decision:** The stability check looks for `<name>.part`, `.crdownload`, `.partial` and `.download` (D-029) only when the file is empty.
+- **Reason:** The check exists for Firefox's placeholder, which is always empty. A file with data cannot be a placeholder; if it is still being written, the exclusive open already fails. This saves four failed name lookups per file. A test keeps a complete file with a stale `.part` next to it, and that file is moved.
+
+### D-064 The worker's timer keeps default resolution (M6)
+- **Decision:** `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` was considered and not used.
+- **Reason:** A default-resolution timer may fire up to one clock tick (15.6 ms) late. The measured overhead beyond the quiet period, for files arriving one at a time, is 4 to 15 ms at p50 across runs, within the 50 ms budget. The p99 (20 to 141 ms) depends on the VM's disk flush, not on the timer. [Microsoft's documentation](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/high-resolution-timers) notes that high-resolution timers make clock interrupts occur at a higher rate, at least temporarily, which costs power. That would happen during every quiet period.
+
+### D-065 The first stability snapshot comes from the change records (M6)
+- **Decision:** The watcher uses `ReadDirectoryChangesExW` with `ReadDirectoryNotifyExtendedInformation`. Each `FILE_NOTIFY_EXTENDED_INFORMATION` record carries the file's size, last-write time and attributes. The worker uses them as the "size and time at the last event" snapshot (FR-S3) and drops directories at once. Rescans use the values from the directory listing. If a file system rejects the extended class (FAT, exFAT, some network redirectors), that folder falls back to `ReadDirectoryChangesW`, and the worker queries the metadata itself as before.
+- **Measured:** The snapshot stage fell from 296 to 309 ms per 1,000 files to 0, with 0 "changed" rechecks: the values in the records match what `GetFileAttributesExW` reports afterwards (test `Watcher_EventsCarrySizeAndLastWriteTime`).
+- **Consequence:** `tidy.exe` needs Windows 10 version 1709 (October 2017) or later (`NTDDI_VERSION=NTDDI_WIN10_RS3`). Extended records are larger (about 88 bytes plus the name, against 12), so a 64 KB buffer holds about a third as many events. The 1,000-file bursts still had 0 overflows.
+
+### D-066 Tidy's own files are written at normal priority (M6)
+- **Decision:** `NormalPriorityScope` (`src/core/priority.h`) takes the worker out of background mode (`THREAD_MODE_BACKGROUND_END`) around Tidy's own bookkeeping I/O: the history line for each move, the group-commit flush with the stats save, and the log flush. It returns to `THREAD_MODE_BACKGROUND_BEGIN` immediately afterwards. Stability checks, moves and copies of user files keep very low I/O and memory priority.
+- **Measured:** In background mode, each cached, appending `WriteFile` of one history line took 1.4 to 5 ms (1,397 to 4,977 ms per 1,000 lines). With `--no-throttle` the same lines took 7 to 11 ms in total. Setting `FileIoPriorityHintInfo` to normal on Tidy's own handles changed nothing (1,397 ms), so the delay follows the thread, not the handle, and that change was reverted. With the scope, the 1,000 lines take 8 to 11 ms in the default mode as well.
+
+### D-067 The mover tries the rename first (M6)
+- **Decision:** `MoveFileSafely` no longer resolves both volumes with `GetVolumePathNameW`, checks that the destination folder exists, or tests names before moving. It calls `MoveFileExW` without `MOVEFILE_COPY_ALLOWED`. `ERROR_NOT_SAME_DEVICE` switches to the copy path, `ERROR_PATH_NOT_FOUND` creates the destination folder once and retries, and `ERROR_ALREADY_EXISTS` tries the next free name.
+- **Reason:** The file system makes these checks itself, atomically. Checking first cost several path lookups per file and still left a race. Duplicate detection, which must compare contents, still runs before the move. The settings window still shows "on another drive" from `CheckDestination` (FR-M1).
+
+### D-068 Explorer is told about every move (M6)
+- **Problem:** A user saw "ghost" icons on the desktop after Tidy moved files away. They disappeared only after pressing F5. Explorer learns about changes from its own file-system monitoring, which coalesces events and can miss changes made by other programs.
+- **Decision:** After each batch, the worker sends one `SHChangeNotify(SHCNE_RENAMEITEM, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, old, new)` per move, for up to 16 moves. Views of the source folder drop the item, and views of the destination add it. For larger batches it sends one `SHCNE_UPDATEDIR` per affected folder instead. Undo is reported the same way. `SHCNF_FLUSHNOWAIT` starts delivery without waiting for Explorer, so a hung Explorer cannot stall the worker.
+- **Measured:** One `SHCNE_RENAMEITEM` costs 0.39 to 0.56 ms per move on CI. `SHCNE_DELETE` plus `SHCNE_CREATE` cost 0.79 to 1.22 ms, and one `SHCNE_UPDATEDIR` costs 0.36 to 0.50 ms.
+- **Evidence:** `tests/integration/shell_notify.ps1` registers for shell-level notifications only (`SHCNRF_ShellLevel`). A plain `MoveFileEx` by the test produces none. Tidy's move produces the notification from the old path to the new one.
+- **Not tested:** Whether the icon visibly disappears from a real desktop.
+
+### D-069 Bursts are paced to 10 ms of worker CPU per 100 ms (M6)
+- **Measured:** Before pacing, a burst of 1,000 files cost 0.71 to 0.86 s of CPU on the CI VMs. Same-volume renames alone take 0.34 to 0.65 ms each there (benchmark 2d), which puts a floor of 0.34 to 0.65 s under any organizer. At full speed, that was 30 to 83 % of one core while Tidy had work, against the 15 % budget.
+- **Decision:** With throttling on (the default), the worker may use at most 10 ms of CPU in each 100 ms window. It measures this with its own cycle counter, converted with the processor's nominal clock rate from the registry (`~MHz`), or 2 GHz if that is missing. When the budget is used up, due files wait for the next window on the waitable timer. Waiting for the disk does not count against the budget. A single file uses about 1 ms, so files that arrive one at a time never wait. `--no-throttle` turns pacing off (benchmark A/B).
+- **Result:** 12.5 % of one core while working in the final run (12 ms budget: 15.3 %, so the budget was lowered to 10 ms to leave room for the watcher thread). Without pacing, 56.7 % in the same run.
+- **Consequence:** A 1,000-file burst finishes several seconds later (4.8 s instead of 2.1 s from first file to last move). Organize-existing runs as one command and is not paced: the user asked for it after seeing a preview.
+
+### D-070 JSON code split into value, parser and writer (M6)
+- **Decision:** `json_parse.cpp` (367 lines) holds the parser, `json_write.cpp` (166 lines) the writer, and `json.cpp` (105 lines) the `Value` type.
+- **Reason:** SPEC.md section 2 asks for a custom parser of "under about 400 lines". The former single 610-line file mixed all three. Behaviour is unchanged, and the same tests cover it.
+
+### D-071 Session summary and stage timing (M6)
+- **Decision:** On exit, the engine logs one `session:` line. It lists the counters (moved, failed, in-use retries, changed rechecks, overflows, pacing waits, dropped events) and the wall time per pipeline stage, measured with `QueryPerformanceCounter` around each stage.
+- **Reason:** `tools/bench_burst.ps1` uses this line to show where a burst spends its time. Each measurement is two counter reads per stage, about 50 ns. This instrumentation found the background-mode write delay (D-066) and the cost of the shell notifications (D-068).
+- **Related:** The UI's move-notification check now reads one history entry per engine change instead of fifty. During a burst it runs once per batch.

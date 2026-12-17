@@ -12,7 +12,7 @@ specification; [docs/BENCHMARKS.md](docs/BENCHMARKS.md) has the measurements.
 ## What it does
 
 - **Watches** Downloads (and any other folders you add, optionally with subfolders) with
-  `ReadDirectoryChangesW` on an I/O completion port. It uses no CPU while nothing happens.
+  `ReadDirectoryChangesExW` on an I/O completion port. It uses no CPU while nothing happens.
 - **Waits until a file is finished.** A file is moved only after 1.5 s without changes
   and only if it can be opened exclusively. Browser downloads (`.crdownload`, `.part`,
   `.partial`, `.download`) are left alone until the browser renames them.
@@ -31,12 +31,15 @@ specification; [docs/BENCHMARKS.md](docs/BENCHMARKS.md) has the measurements.
 - **Optional cleanup** of old files to the Recycle Bin, once a day while you are away
   from the PC. It is off by default and runs only after you have seen its preview.
 - **Suggestions.** After 5 files of an extension without a rule, Tidy offers to create one.
+- **Stays out of the way.** File work runs at background priority and is paced to 10 ms
+  of CPU per 100 ms during large bursts. Explorer is told about every move, so the
+  desktop and open folder windows update without pressing F5.
 - **Hide the tray icon** completely. Start `tidy.exe` again, or press Ctrl+Alt+T, to open
   the popup, which has a button to show the icon again.
 
 ## Build
 
-Requirements: Windows 10 or 11 x64, and
+Requirements: Windows 10 (version 1709 or later) or Windows 11, x64, and
 [Visual Studio 2022 Build Tools](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio-2022)
 with the **Desktop development with C++** workload. It includes MSVC, the Windows SDK,
 CMake and Ninja.
@@ -101,7 +104,7 @@ All files live in `%APPDATA%\Tidy` (or next to `tidy.exe` with `--portable`):
   real temporary folders for the watcher, mover, history and edge cases.
 - `tests\integration\*.ps1`: start the real `tidy.exe` from a temporary folder with
   `--portable` (single instance, headless move with config recovery, UI smoke test with
-  memory budgets). They skip themselves (ctest reports "skipped") when a Tidy is already
+  memory budgets, Explorer notifications for moves). They skip themselves (ctest reports "skipped") when a Tidy is already
   running in your session.
 - `tools\`: benchmark scripts for SPEC.md section 10 (`measure_idle.ps1`,
   `bench_burst.ps1`, `bench_watchers.ps1`, `bench_foreground.ps1`, `tidy_bench_move.exe`)
