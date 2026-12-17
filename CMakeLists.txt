@@ -55,7 +55,8 @@ target_compile_options(tidy_options INTERFACE
 target_compile_definitions(tidy_options INTERFACE
     UNICODE _UNICODE           # W functions only
     WIN32_LEAN_AND_MEAN NOMINMAX
-    _WIN32_WINNT=0x0A00 WINVER=0x0A00)   # Windows 10 and later
+    _WIN32_WINNT=0x0A00 WINVER=0x0A00    # Windows 10 and later
+    NTDDI_VERSION=0x0A000004)            # 1709 (RS3): ReadDirectoryChangesExW
 
 target_link_options(tidy_options INTERFACE
     /WX
@@ -78,6 +79,8 @@ add_library(tidy_core STATIC
     src/core/filters.cpp
     src/core/history.cpp
     src/core/json.cpp
+    src/core/json_parse.cpp
+    src/core/json_write.cpp
     src/core/known_folders.cpp
     src/core/log.cpp
     src/core/mover.cpp
@@ -87,6 +90,7 @@ add_library(tidy_core STATIC
     src/core/pending.cpp
     src/core/rules.cpp
     src/core/scan.cpp
+    src/core/shell_notify.cpp
     src/core/source_info.cpp
     src/core/stability.cpp
     src/core/system.cpp
@@ -191,4 +195,10 @@ if(TIDY_BUILD_TESTS)
                 -File ${CMAKE_SOURCE_DIR}/tests/integration/ui_smoke.ps1
                 -Exe $<TARGET_FILE:tidy>)
     set_tests_properties(ui_smoke PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
+
+    add_test(NAME shell_notify
+        COMMAND powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass
+                -File ${CMAKE_SOURCE_DIR}/tests/integration/shell_notify.ps1
+                -Exe $<TARGET_FILE:tidy>)
+    set_tests_properties(shell_notify PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
 endif()
