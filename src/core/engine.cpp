@@ -2,6 +2,7 @@
 
 #include "core/path.h"
 #include "core/paths.h"
+#include "core/priority.h"
 #include "core/scan.h"
 #include "core/text.h"
 
@@ -13,6 +14,13 @@ namespace tidy {
 namespace {
 
 constexpr wchar_t kTag[] = L"engine";
+
+// Burst pacing (D-069): with throttling on, one batch of due files may use at
+// most kSliceMs of wall time; the rest waits kRestMs on the waitable timer.
+// Tidy then uses at most about 15 % of a core during a burst, while a single
+// file (or files arriving one at a time) is never delayed.
+constexpr std::uint64_t kSliceMs = 15;
+constexpr std::uint64_t kRestMs = 85;
 
 std::uint64_t Qpc() {
     LARGE_INTEGER now{};
@@ -190,6 +198,8 @@ void Engine::LogSessionSummary() {
     AppendDecimal(message, s.gaveUpInUse);
     message += L", overflows ";
     AppendDecimal(message, s.overflows);
+    message += L", burst pauses ";
+    AppendDecimal(message, s.burstPauses);
     message += L", events dropped ";
     AppendDecimal(message, queue_.DroppedEvents());
     // Read after the worker has been joined, so the worker-only counters are final.
@@ -314,6 +324,7 @@ void Engine::Run() noexcept {
         const std::uint64_t shellStart = Qpc();
         shell_.Flush(); // Explorer hears about this iteration's moves
         stageTimes_.shell += Qpc() - shellStart;
+        NormalPriorityScope io(options_.throttle); // Tidy's own log, not user files
         log_.Flush();
     }
     shell_.Flush();
@@ -628,13 +639,27 @@ void Engine::ProcessDue() {
     }
     due_.clear();
     pending_.TakeDue(NowMs() + 1, due_);
-    for (PendingFile& file : due_) {
+    const std::uint64_t sliceStart = NowMs();
+    for (std::size_t i = 0; i < due_.size(); ++i) {
         if (WaitForSingleObject(stop_, 0) == WAIT_OBJECT_0) {
             return; // shutting down; the rest is dropped (nothing was touched yet)
         }
-        ProcessReady(file);
+        if (options_.throttle && i > 0 && NowMs() - sliceStart >= kSliceMs) {
+            // Slice used up: the rest of the batch keeps its place and
+            // continues after a pause (ArmTimer programs the timer for it).
+            const std::uint64_t resume = NowMs() + kRestMs;
+            for (std::size_t j = i; j < due_.size(); ++j) {
+                pending_.Reschedule(std::move(due_[j]), resume);
+            }
+            AcquireSRWLockExclusive(&statusLock_);
+            ++stats_.burstPauses;
+            ReleaseSRWLockExclusive(&statusLock_);
+            break;
+        }
+        ProcessReady(due_[i]);
     }
     due_.clear();
+    NormalPriorityScope io(options_.throttle && (historyDirty_ || statsDirty_));
     if (historyDirty_) {
         const std::uint64_t flushStart = Qpc();
         history_->Sync(); // group commit: one flush per batch of moves

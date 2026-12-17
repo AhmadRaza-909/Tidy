@@ -83,6 +83,7 @@ struct EngineStats {
     std::uint64_t inUseRetries = 0;    // exclusive open failed, checked again later
     std::uint64_t changedRechecks = 0; // size or time changed during the quiet period
     std::uint64_t overflows = 0;       // change buffer overflowed, folder rescanned
+    std::uint64_t burstPauses = 0;     // a batch used its time slice and paused (D-069)
 };
 
 // Snapshot for the tray tooltip, the popup status line and the tray icon state.

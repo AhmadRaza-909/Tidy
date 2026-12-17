@@ -7,6 +7,7 @@
 #include "core/destination.h"
 #include "core/path.h"
 #include "core/paths.h"
+#include "core/priority.h"
 #include "core/source_info.h"
 #include "core/stability.h"
 #include "core/text.h"
@@ -641,6 +642,7 @@ void Engine::MovePlanned(const PlannedMove& planned) {
 
 void Engine::RecordMove(const std::wstring& from, const MoveResult& result,
                         const std::wstring& rule, std::uint64_t size) {
+    NormalPriorityScope io(options_.throttle); // Tidy's own file (D-066)
     history_->AddMove(from, result.finalPath, rule, size);
     historyDirty_ = true;
 }
