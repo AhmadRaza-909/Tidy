@@ -15,13 +15,36 @@ namespace {
 
 constexpr wchar_t kTag[] = L"engine";
 
-// Burst pacing (D-069): with throttling on, the worker may be busy for at most
-// kBudgetMs in every kWindowMs window. When the budget is used up, files that
-// are due wait on the waitable timer until the window ends. Tidy then uses at
-// most about 15 % of a core during a burst, while a single file, or files
-// arriving one at a time, never wait.
-constexpr std::uint64_t kBudgetMs = 15;
+// Burst pacing (D-069): with throttling on, the worker may use at most
+// kBudgetMs of CPU time in every kWindowMs window, measured with its exact
+// cycle counter (QueryThreadCycleTime). When the budget is used up, files
+// that are due wait on the waitable timer until the window ends. With the
+// watcher thread's share on top, Tidy then stays under 15 % of one core
+// during a burst, while a single file, or files arriving one at a time,
+// never wait. Waiting for the disk does not count against the budget.
+constexpr std::uint64_t kBudgetMs = 12;
 constexpr std::uint64_t kWindowMs = 100;
+
+std::uint64_t ThreadCycles() {
+    ULONG64 cycles = 0;
+    QueryThreadCycleTime(GetCurrentThread(), &cycles);
+    return cycles;
+}
+
+// Cycle counter rate. On current processors the counter behind
+// QueryThreadCycleTime ticks at the nominal clock rate, which Windows records
+// at boot under CentralProcessor\0 "~MHz". 2 GHz if unknown (a smaller,
+// stricter budget on faster processors).
+std::uint64_t CyclesPerMs() {
+    DWORD mhz = 0;
+    DWORD size = sizeof(mhz);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+                     L"~MHz", RRF_RT_REG_DWORD, nullptr, &mhz, &size) != ERROR_SUCCESS ||
+        mhz < 100) {
+        mhz = 2000;
+    }
+    return static_cast<std::uint64_t>(mhz) * 1000;
+}
 
 std::uint64_t Qpc() {
     LARGE_INTEGER now{};
@@ -70,6 +93,7 @@ unsigned long Engine::Start(const Settings& settings) {
     LARGE_INTEGER frequency{};
     QueryPerformanceFrequency(&frequency);
     qpcFrequency_ = static_cast<std::uint64_t>(frequency.QuadPart);
+    budgetCycles_ = kBudgetMs * CyclesPerMs();
 
     stop_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     commands_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -338,17 +362,17 @@ void Engine::Run() noexcept {
 }
 
 void Engine::BeginWork() {
-    workStartQpc_ = Qpc();
+    workStartCycles_ = ThreadCycles();
     const std::uint64_t now = NowMs();
     if (now - paceWindowStartMs_ >= kWindowMs) {
         paceWindowStartMs_ = now; // a new window with a full budget
-        paceWorkTicks_ = 0;
+        paceWorkCycles_ = 0;
     }
 }
 
 void Engine::EndWork() {
-    paceWorkTicks_ += Qpc() - workStartQpc_;
-    workStartQpc_ = 0;
+    paceWorkCycles_ += ThreadCycles() - workStartCycles_;
+    workStartCycles_ = 0;
     if (options_.throttle && BudgetUsed() &&
         pending_.NextDueMs() < paceWindowStartMs_ + kWindowMs) {
         RestUntilNextWindow(); // files are due before the window ends: they wait for the next
@@ -366,8 +390,8 @@ void Engine::RestUntilNextWindow() {
 }
 
 bool Engine::BudgetUsed() const {
-    const std::uint64_t current = workStartQpc_ != 0 ? Qpc() - workStartQpc_ : 0;
-    return paceWorkTicks_ + current >= kBudgetMs * qpcFrequency_ / 1000;
+    const std::uint64_t current = workStartCycles_ != 0 ? ThreadCycles() - workStartCycles_ : 0;
+    return paceWorkCycles_ + current >= budgetCycles_;
 }
 
 void Engine::RunCommands() {

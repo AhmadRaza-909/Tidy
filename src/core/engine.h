@@ -318,9 +318,10 @@ class Engine {
         std::uint64_t flush = 0;     // history group commit
     };
     StageTimes stageTimes_;
-    std::uint64_t workStartQpc_ = 0;      // worker: start of the current iteration, 0 if idle
+    std::uint64_t budgetCycles_ = 0;      // pacing: CPU cycles allowed per window
+    std::uint64_t workStartCycles_ = 0;   // worker: cycle count when the iteration began, 0 if idle
     std::uint64_t paceWindowStartMs_ = 0; // worker
-    std::uint64_t paceWorkTicks_ = 0;     // worker: busy time in the current window (QPC ticks)
+    std::uint64_t paceWorkCycles_ = 0;    // worker: CPU cycles used in the current window
     std::uint64_t paceResumeMs_ = 0;      // worker: due files wait until then
     ShellNotifier shell_; // worker: tells Explorer about moves (no ghost desktop icons)
 };

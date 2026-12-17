@@ -48,10 +48,13 @@ void ShellNotifier::Flush() {
         return;
     }
     if (items_ <= kMaxItemsPerBatch) {
+        // One "renamed" notification per move: views of the source folder
+        // drop the item, views of the destination add it. It costs one call
+        // instead of two (DELETE + CREATE): 0.56 ms instead of 1.22 ms per
+        // move on the CI machines (DECISIONS.md D-068).
         for (std::size_t i = 0; i + 1 < moves_.size(); i += 2) {
-            SHChangeNotify(SHCNE_DELETE, kFlags, moves_[i].c_str(), nullptr);
-            SHChangeNotify(SHCNE_CREATE, kFlags, moves_[i + 1].c_str(), nullptr);
-            sent_ += 2;
+            SHChangeNotify(SHCNE_RENAMEITEM, kFlags, moves_[i].c_str(), moves_[i + 1].c_str());
+            ++sent_;
         }
     } else {
         // Some moves were not reported one by one: ask every view of an

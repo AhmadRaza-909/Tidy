@@ -7,8 +7,8 @@
     views do (SHChangeNotifyRegister), but at shell level only: that level carries
     the notifications programs send with SHChangeNotify, not the file system's own
     change events. Then runs tidy.exe --portable --headless, lets it move a file out
-    of the watched folder, and checks that a "deleted" notification for the old path
-    and a "created" notification for the new path arrived.
+    of the watched folder, and checks that Explorer was told: one "renamed"
+    notification from the old path to the new one (or "deleted" plus "created").
 
     As a control, a file moved by this script (MoveFileEx, no SHChangeNotify) must
     not produce shell-level notifications; that shows the events came from Tidy.
@@ -106,9 +106,9 @@ public sealed class TidyShellWatch : NativeWindow, IDisposable {
 '@
 }
 
+$SHCNE_RENAMEITEM = 0x1
 $SHCNE_CREATE = 0x2
 $SHCNE_DELETE = 0x4
-$SHCNE_UPDATEDIR = 0x1000
 
 function Wait-Pumping([TidyShellWatch]$Watch, [scriptblock]$Done, [int]$TimeoutMs) {
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
@@ -121,12 +121,18 @@ function Wait-Pumping([TidyShellWatch]$Watch, [scriptblock]$Done, [int]$TimeoutM
     return [bool](& $Done)
 }
 
-function Find-Event([TidyShellWatch]$Watch, [int]$EventId, [string]$Path) {
+function Find-Event([TidyShellWatch]$Watch, [int]$EventId, [string]$Path, [string]$Second = '') {
     foreach ($e in $Watch.Events) {
         $parts = $e.Split('|')
-        if (([Convert]::ToInt32($parts[0], 16) -band $EventId) -ne 0 -and $parts[1] -ieq $Path) { return $true }
+        if (([Convert]::ToInt32($parts[0], 16) -band $EventId) -ne 0 -and $parts[1] -ieq $Path -and
+            ($Second -eq '' -or $parts[2] -ieq $Second)) { return $true }
     }
     return $false
+}
+
+function Test-Told([TidyShellWatch]$Watch, [string]$From, [string]$To) {
+    return (Find-Event $Watch $SHCNE_RENAMEITEM $From $To) -or
+           ((Find-Event $Watch $SHCNE_DELETE $From) -and (Find-Event $Watch $SHCNE_CREATE $To))
 }
 
 $sandbox = New-TidySandbox -Exe $Exe
@@ -169,9 +175,9 @@ try {
     $null = Wait-TidyLog -Path $sandbox.Log -Text 'moved ' -TimeoutSec 15
     Assert-True (Test-Path -LiteralPath $target) 'report.pdf was not moved'
 
-    $ok = Wait-Pumping $watch { (Find-Event $watch $SHCNE_DELETE $source) -and (Find-Event $watch $SHCNE_CREATE $target) } 5000
+    $ok = Wait-Pumping $watch { Test-Told $watch $source $target } 5000
     foreach ($e in $watch.Events) { Write-Host "  notification: $e" }
-    Assert-True $ok "Explorer was not told about the move (expected DELETE $source and CREATE $target)"
+    Assert-True $ok "Explorer was not told about the move from $source to $target"
     Assert-True ($controlEvents -eq 0) 'the control move produced shell-level notifications; the test cannot tell who sent them'
 
     Stop-Tidy -Process $process -TimeoutSec 10

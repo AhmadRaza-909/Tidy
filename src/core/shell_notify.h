@@ -18,19 +18,17 @@ namespace tidy {
 class ShellNotifier {
   public:
     // Per-item notifications up to this many moves per batch; beyond that the
-    // affected folders are refreshed as a whole once. Each notification costs
-    // about 0.3 ms of CPU per path on the CI machines (the shell turns the
-    // path into an item ID list), so a burst of 1,000 files costs a few
-    // folder refreshes instead of 2,000 notifications (D-068).
+    // affected folders are refreshed as a whole once. Each SHChangeNotify call
+    // costs about 0.5 ms on the CI machines, so a burst of 1,000 files costs a
+    // few folder refreshes instead of 1,000 notifications (D-068).
     static constexpr std::uint32_t kMaxItemsPerBatch = 16;
 
     // Queues a move: `from` no longer exists, `to` does. Nothing is sent yet,
     // so a slow shell never delays the file being processed.
     void Moved(std::wstring_view from, std::wstring_view to);
 
-    // Sends what is queued; call at the end of each batch of moves. Removes
-    // the items from views of their source folders and adds them to views of
-    // their destinations.
+    // Sends what is queued; call at the end of each batch of moves. Views of
+    // the source folders drop the items, views of the destinations add them.
     void Flush();
 
     std::uint64_t Sent() const { return sent_; } // SHChangeNotify calls (tests, log)
